@@ -1,19 +1,14 @@
 use std::{collections::HashMap, process::ExitCode};
 
 use laravel::{
-    axum::{
-        Json,
-        extract::Query,
-        http::header,
-        response::{IntoResponse, Response},
-    },
+    axum::{Json, extract::Query},
     view::{Html, View, view},
 };
 mod buttons_demo;
 mod routes;
 mod users_table;
 
-use laravel_datatables::html::{HtmlBuilder, SCRIPT};
+use laravel_datatables::html::HtmlBuilder;
 
 async fn index() -> View {
     view("users", ()).with_html(
@@ -26,17 +21,6 @@ async fn options(Query(query): Query<HashMap<String, String>>) -> Json<HtmlBuild
     Json(users_table::demo_html(
         query.get("source").map(String::as_str),
     ))
-}
-
-async fn html_script() -> Response {
-    (
-        [(
-            header::CONTENT_TYPE,
-            "application/javascript; charset=utf-8",
-        )],
-        SCRIPT,
-    )
-        .into_response()
 }
 
 fn main() -> ExitCode {

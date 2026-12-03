@@ -5,41 +5,134 @@
             <a href="/" aria-current="page">Data sources</a>
             <a href="/buttons">Buttons Service</a>
         </nav>
-        <h1>Users</h1>
-        <p>DataTables with Laravel Rust and SQLite</p>
+        <header class="page-heading">
+            <div>
+                <h1>Users</h1>
+                <p>DataTables with Laravel Rust and SQLite</p>
+            </div>
+            <a class="setup-link" href="#standalone-setup">Copy-paste setup ↓</a>
+        </header>
         <nav class="demo-nav" aria-label="Data source">
             <a href="/?source=eloquent" data-source="eloquent">Eloquent</a>
             <a href="/?source=query" data-source="query">Query Builder</a>
             <a href="/?source=collection" data-source="collection">Collection</a>
         </nav>
         <p id="source-description"></p>
-        <div class="examples">
+        <div class="table-panel">
+            <p id="table-status" role="status"></p>
+            {{ datatable_table }}
+        </div>
+
+        <div class="examples engine-examples">
             <figure>
-                <figcaption>Rust</figcaption>
+                <figcaption>Rust data handler</figcaption>
                 <pre class="example"><code id="source-example"></code></pre>
-            </figure>
-            <figure>
-                <figcaption>Rust view handler</figcaption>
-                <pre class="example"><code>async fn index() -&gt; View {
-    view("users", ()).with_html(
-        "datatable_table",
-        Html::raw(users_table::demo_html(None).table()),
-    )
-}</code></pre>
             </figure>
             <figure>
                 <figcaption>HTML template · MiniJinja</figcaption>
                 <pre class="example"><code id="html-example">{% raw %}{{ datatable_table }}{% endraw %}</code></pre>
             </figure>
         </div>
-        <div class="table-panel">
-            <p id="table-status" role="status"></p>
-            {{ datatable_table }}
-        </div>
+        <section id="standalone-setup" class="setup-guide" aria-labelledby="setup-title">
+            <h2 id="setup-title">Build a standalone users table</h2>
+            <p>Create <code>users-demo/</code> in the repository root. Save these three files there, then run the commands from <code>users-demo/</code>.</p>
+            <div class="examples setup-files">
+                <figure>
+                    <figcaption>Cargo.toml</figcaption>
+                    <pre class="example"><code>{% raw %}[package]
+name = "users-demo"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+laravel = { package = "laravel-rust", version = "=0.1.4", default-features = false, features = ["database-sqlite", "minijinja"] }
+laravel-datatables = { path = ".." }{% endraw %}</code></pre>
+                </figure>
+                <figure>
+                    <figcaption>src/main.rs</figcaption>
+                    <pre class="example"><code>{% raw %}use laravel::{
+    Application, axum::Json, model::model,
+    view::{Html, View, ViewData, view},
+};
+use laravel_datatables::{Column, DataTables, Page, html::HtmlBuilder};
+
+#[model]
+pub struct User {
+    pub id: i64,
+    pub name: String,
+}
+
+async fn index() -&gt; View {
+    let table = HtmlBuilder::new("users")
+        .ajax("/users/data")
+        .columns([
+            Column::new("id").title("ID"),
+            Column::new("name").render_text(),
+        ]);
+
+    let markup = Html::raw(table.table());
+    let mut data = ViewData::new();
+    data.insert("datatable_options", table);
+
+    view("users", data).with_html("datatable_table", markup)
+}
+
+async fn users(datatables: DataTables) -&gt; laravel::Result&lt;Json&lt;Page&lt;User&gt;&gt;&gt; {
+    datatables.eloquent(User::query()).json().await
+}
+
+fn main() -&gt; std::process::ExitCode {
+    Application::configure()
+        .with_routing(|routing, _| {
+            routing.api_prefix("").api(|routes| {
+                routes.get("/", index);
+                routes.get("/users/data", users);
+            });
+        })
+        .run()
+}{% endraw %}</code></pre>
+                </figure>
+                <figure>
+                    <figcaption>resources/views/users.html</figcaption>
+                    <pre class="example"><code>{% raw %}&lt;!doctype html&gt;
+&lt;html lang="en"&gt;
+&lt;head&gt;
+    &lt;meta charset="utf-8"&gt;
+    &lt;title&gt;Users&lt;/title&gt;
+    &lt;link rel="icon" href="data:,"&gt;
+    &lt;link rel="stylesheet" href="https://cdn.datatables.net/3.1.6/css/dataTables.dataTables.css"&gt;
+&lt;/head&gt;
+&lt;body&gt;
+    &lt;h1&gt;Users&lt;/h1&gt;
+    {{ datatable_table }}
+    &lt;script src="https://cdn.datatables.net/3.1.6/js/dataTables.js"&gt;&lt;/script&gt;
+    &lt;script&gt;
+        new DataTable("#users", {{ datatable_options | tojson }});
+    &lt;/script&gt;
+&lt;/body&gt;
+&lt;/html&gt;{% endraw %}</code></pre>
+                </figure>
+                <figure>
+                    <figcaption>Run from the users-demo directory</figcaption>
+                    <pre class="example"><code>{% raw %}sqlite3 users.sqlite &lt;&lt;'SQL'
+CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+INSERT OR IGNORE INTO users VALUES (1, 'Ada Lovelace'), (2, 'Grace Hopper');
+SQL
+
+DB_CONNECTION=sqlite DATABASE_URL=sqlite://users.sqlite \
+  APP_URL=http://127.0.0.1:18349 SESSION_DRIVER=memory \
+  cargo run -- serve --host=127.0.0.1 --port=18349{% endraw %}</code></pre>
+                </figure>
+            </div>
+            <p>Once the server starts, <a class="setup-link" href="http://127.0.0.1:18349/">open the standalone table on port 18349</a>.</p>
+            <span id="copy-status" class="visually-hidden" role="status"></span>
+        </section>
 {% endblock %}
 {% block scripts %}
     <script type="module">
-        import { mountDataTable } from '/assets/datatables-rust.js';
+        import { mountDataTable } from '/vendor/datatables/datatables.js';
 
         const demos = new Map([
             ['eloquent', {

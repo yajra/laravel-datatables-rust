@@ -5,14 +5,19 @@
             <a href="/">Data sources</a>
             <a href="/buttons" aria-current="page">Buttons Service</a>
         </nav>
-        <h1>Buttons Service</h1>
-        <p>Search or sort the users, then choose <strong>Export CSV</strong> to download all matching rows.</p>
+        <header class="page-heading">
+            <div>
+                <h1>Buttons Service</h1>
+                <p>Search or sort the users, then choose <strong>Export CSV</strong> to download all matching rows.</p>
+            </div>
+            <a class="setup-link" href="#standalone-setup">Copy-paste setup ↓</a>
+        </header>
         <p class="export-endpoint">Export endpoint <code>GET /buttons?action=csv</code></p>
         <div class="table-panel">
             <p id="table-status" role="status"></p>
             {{ datatable_table }}
         </div>
-        <div class="examples">
+        <div class="examples engine-examples">
             <figure>
                 <figcaption>Rust response</figcaption>
                 <pre class="example"><code id="service-example">UsersDataTable::render("buttons").await</code></pre>
@@ -26,11 +31,121 @@
                 <pre class="example"><code>.buttons([Button::reload(), Button::reset(), Button::csv("users.csv")])</code></pre>
             </figure>
         </div>
+        <section id="standalone-setup" class="setup-guide" aria-labelledby="setup-title">
+            <h2 id="setup-title">Build a standalone Buttons demo</h2>
+            <p>Create <code>buttons-demo/</code> in the repository root. Save these three files there, then run the commands from <code>buttons-demo/</code>.</p>
+            <div class="examples setup-files">
+                <figure>
+                    <figcaption>Cargo.toml</figcaption>
+                    <pre class="example"><code>{% raw %}[package]
+name = "buttons-demo"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+laravel = { package = "laravel-rust", version = "=0.1.4", default-features = false, features = ["database-sqlite", "minijinja"] }
+laravel-datatables = { path = ".." }{% endraw %}</code></pre>
+                </figure>
+                <figure>
+                    <figcaption>src/main.rs</figcaption>
+                    <pre class="example"><code>{% raw %}use laravel::{
+    Application,
+    axum::response::Response,
+    model::model,
+};
+use laravel_datatables::{
+    Column, DataTable, DataTablesServiceProvider, Table, TableSource, datatable_request,
+    html::{Button, HtmlBuilder},
+};
+
+#[model]
+pub struct User {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Default)]
+struct UsersDataTable;
+
+impl DataTable for UsersDataTable {
+    fn html(&amp;self) -&gt; HtmlBuilder {
+        HtmlBuilder::new("users")
+            .ajax("/buttons")
+            .columns([
+                Column::new("id").title("ID"),
+                Column::new("name").render_text(),
+            ])
+            .buttons([Button::reload(), Button::reset(), Button::csv("users.csv")])
+    }
+
+    fn table(&amp;self) -&gt; impl TableSource {
+        Table::eloquent(User::query())
+    }
+}
+
+async fn buttons() -&gt; laravel::Result&lt;Response&gt; {
+    UsersDataTable::render("buttons").await
+}
+
+fn main() -&gt; std::process::ExitCode {
+    Application::configure()
+        .with_providers(|providers| {
+            providers.add(DataTablesServiceProvider);
+        })
+        .with_routing(|routing, _| {
+            routing.api_prefix("").api(|routes| {
+                routes.get("/buttons", buttons).middleware(datatable_request);
+            });
+        })
+        .run()
+}{% endraw %}</code></pre>
+                </figure>
+                <figure>
+                    <figcaption>resources/views/buttons.html</figcaption>
+                    <pre class="example"><code>{% raw %}&lt;!doctype html&gt;
+&lt;html lang="en"&gt;
+&lt;head&gt;
+    &lt;meta charset="utf-8"&gt;
+    &lt;title&gt;Users&lt;/title&gt;
+    &lt;link rel="icon" href="data:,"&gt;
+    &lt;link rel="stylesheet" href="https://cdn.datatables.net/3.1.6/css/dataTables.dataTables.css"&gt;
+&lt;/head&gt;
+&lt;body&gt;
+    &lt;h1&gt;Users&lt;/h1&gt;
+    {{ datatable_table }}
+    &lt;script id="datatable-options" type="application/json"&gt;{{ datatable_options | tojson }}&lt;/script&gt;
+    &lt;script src="https://cdn.datatables.net/3.1.6/js/dataTables.js"&gt;&lt;/script&gt;
+    &lt;script type="module"&gt;
+        import { mountDataTable } from "/vendor/datatables/datatables.js";
+
+        const options = JSON.parse(document.querySelector("#datatable-options").textContent);
+        mountDataTable(document.querySelector("#users"), options);
+    &lt;/script&gt;
+&lt;/body&gt;
+&lt;/html&gt;{% endraw %}</code></pre>
+                </figure>
+                <figure>
+                    <figcaption>Run from the buttons-demo directory</figcaption>
+                    <pre class="example"><code>{% raw %}sqlite3 users.sqlite &lt;&lt;'SQL'
+CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+INSERT OR IGNORE INTO users VALUES (1, 'Ada Lovelace'), (2, 'Grace Hopper');
+SQL
+
+DB_CONNECTION=sqlite DATABASE_URL=sqlite://users.sqlite \
+  APP_URL=http://127.0.0.1:18350 SESSION_DRIVER=memory \
+  cargo run -- serve --host=127.0.0.1 --port=18350{% endraw %}</code></pre>
+                </figure>
+            </div>
+            <p>Once the server starts, <a class="setup-link" href="http://127.0.0.1:18350/buttons">open the standalone Buttons demo on port 18350</a>.</p>
+            <span id="copy-status" class="visually-hidden" role="status"></span>
+        </section>
 {% endblock %}
 {% block scripts %}
     <script type="application/json" id="datatable-options">{{ datatable_options | tojson }}</script>
     <script type="module">
-        import { mountDataTable } from '/assets/datatables-rust.js';
+        import { mountDataTable } from '/vendor/datatables/datatables.js';
 
         try {
             const options = JSON.parse(document.querySelector('#datatable-options').textContent);

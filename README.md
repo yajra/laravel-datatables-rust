@@ -54,7 +54,7 @@ let table = HtmlBuilder::new("products")
 
 `Column::new(data)` sets the JSON field and defaults the SQL name to the same value. Use `.name()` for a qualified SQL name or a response alias. The same definitions can configure both the HTML builder and the SQL source. Columns also support titles, header tooltips, footers, visibility, width, CSS classes, default content, text rendering, and search, sort, export, and print flags. `Column::computed()` starts with server-side search and sorting disabled.
 
-Render the markup with `table.table()` and serve the builder as `Json<HtmlBuilder>` for the client options. Serve `laravel_datatables::html::SCRIPT` as a JavaScript module and call its `mountDataTable(tableElement, options)` export after loading DataTables. The demo uses this setup for all three sources.
+Render the markup with `table.table()` and serve the builder as `Json<HtmlBuilder>` for the client options. Register `laravel_datatables::DataTablesServiceProvider` with `Application::configure().with_providers(|providers| { providers.add(DataTablesServiceProvider); })`. The provider serves `/vendor/datatables/datatables.js`. Import its `mountDataTable(tableElement, options)` export after loading DataTables. The demo uses this setup for all three sources.
 
 Reload retains the current page. Reset search clears the active search.
 

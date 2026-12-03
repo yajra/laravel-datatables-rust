@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap};
 
 pub use collection::{CollectionColumn, CollectionDataTable};
 pub use database::{EloquentDataTable, QueryDataTable};
-pub use html::Column;
+pub use html::{Column, DataTablesServiceProvider};
 use laravel::axum::{
     extract::{FromRequestParts, Query},
     http::{StatusCode, Uri, request::Parts},
