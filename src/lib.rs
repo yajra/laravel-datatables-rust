@@ -1,12 +1,14 @@
-//! DataTables JSON responses for Laravel Rust model queries.
+//! DataTables JSON responses for Laravel Rust models, query builders, and collections.
 #![forbid(unsafe_code)]
 
 mod collection;
+mod database;
 
 use std::collections::HashMap;
 
 use collection::{IdOrder, user_page};
 pub use collection::{Page, UserRow};
+pub use database::{EloquentDataTable, QueryDataTable};
 use laravel::axum::{
     Json,
     extract::{FromRequestParts, Query},
@@ -72,30 +74,32 @@ impl<S: Send + Sync> FromRequestParts<S> for DataTables {
 }
 
 impl DataTables {
-    /// Attach a Laravel Rust model query. The query executes when the response is awaited.
-    pub fn query<M: Model + Into<UserRow>>(self, query: Builder<M>) -> DataTableQuery<M> {
-        DataTableQuery {
+    /// Process a SQL query that selects an integer `id` and text `name`.
+    pub fn query<M>(self, query: Builder<M>) -> QueryDataTable<M> {
+        QueryDataTable::new(self, query)
+    }
+
+    /// Process a typed model query and convert the resulting page to display rows.
+    pub fn eloquent<M: Model + Into<UserRow>>(self, query: Builder<M>) -> EloquentDataTable<M> {
+        EloquentDataTable::new(self, query)
+    }
+
+    /// Process rows already loaded in memory.
+    pub fn collection(self, rows: Vec<UserRow>) -> CollectionDataTable {
+        CollectionDataTable {
             request: self,
-            query,
+            rows,
         }
     }
 }
 
-pub struct DataTableQuery<M> {
+pub struct CollectionDataTable {
     request: DataTables,
-    query: Builder<M>,
+    rows: Vec<UserRow>,
 }
 
-impl<M: Model + Into<UserRow>> DataTableQuery<M> {
-    /// Run the model query and render the DataTables JSON response.
-    pub async fn json(self) -> laravel::Result<Json<Page>> {
-        let rows: Vec<_> = self
-            .query
-            .get()
-            .await?
-            .into_iter()
-            .map(Into::into)
-            .collect();
+impl CollectionDataTable {
+    pub fn json(self) -> Json<Page> {
         let DataTables {
             draw,
             start,
@@ -103,6 +107,31 @@ impl<M: Model + Into<UserRow>> DataTableQuery<M> {
             search,
             order,
         } = self.request;
-        Ok(Json(user_page(&rows, draw, start, length, &search, order)))
+        Json(user_page(&self.rows, draw, start, length, &search, order))
     }
+}
+
+fn search_terms(search: &str) -> impl Iterator<Item = &str> {
+    search.split(' ').filter(|term| {
+        !term
+            .trim_matches([' ', '\t', '\n', '\r', '\0', '\x0b'])
+            .is_empty()
+    })
+}
+
+fn page_window(start: i64, length: i64, filtered_count: u64) -> Option<(u64, u64)> {
+    if length == -1 {
+        return None;
+    }
+    let offset = if start < 0 {
+        filtered_count.saturating_sub(start.unsigned_abs())
+    } else {
+        start.unsigned_abs()
+    };
+    let limit = if length > 0 {
+        length.unsigned_abs()
+    } else {
+        10
+    };
+    Some((offset, limit))
 }

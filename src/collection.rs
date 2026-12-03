@@ -2,7 +2,9 @@
 
 use serde::Serialize;
 
-#[derive(Serialize)]
+use crate::{page_window, search_terms};
+
+#[derive(Serialize, laravel::db::FromRow)]
 pub struct UserRow {
     pub id: i64,
     pub name: String,
@@ -32,15 +34,7 @@ pub(crate) fn user_page(
     search: &str,
     order: IdOrder,
 ) -> Page {
-    let terms: Vec<_> = search
-        .split(' ')
-        .filter(|term| {
-            !term
-                .trim_matches([' ', '\t', '\n', '\r', '\0', '\x0b'])
-                .is_empty()
-        })
-        .map(str::to_lowercase)
-        .collect();
+    let terms: Vec<_> = search_terms(search).map(str::to_lowercase).collect();
     let mut data: Vec<_> = rows
         .iter()
         .map(|row| UserRow {
@@ -66,18 +60,9 @@ pub(crate) fn user_page(
     }
 
     let records_filtered = data.len();
-    if length != -1 {
-        let offset = usize::try_from(start.unsigned_abs()).unwrap_or(usize::MAX);
-        let offset = if start < 0 {
-            records_filtered.saturating_sub(offset)
-        } else {
-            offset
-        };
-        let limit = if length > 0 {
-            usize::try_from(length).unwrap_or(usize::MAX)
-        } else {
-            10
-        };
+    if let Some((offset, limit)) = page_window(start, length, records_filtered as u64) {
+        let offset = usize::try_from(offset).unwrap_or(usize::MAX);
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
         data = data.into_iter().skip(offset).take(limit).collect();
     }
 
@@ -89,7 +74,7 @@ pub(crate) fn user_page(
     }
 }
 
-fn escape_html(text: &str) -> String {
+pub(crate) fn escape_html(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for character in text.chars() {
         match character {

@@ -17,7 +17,33 @@
         body { margin: 0; }
         main { max-width: 54rem; margin: 0 auto; padding: clamp(1rem, 5vw, 3rem); }
         h1 { margin: 0; font-size: 2rem; letter-spacing: -.035em; }
-        p { margin: .45rem 0 1.5rem; color: light-dark(#4b5a70, #b2c0d7); }
+        p { margin: .45rem 0; color: light-dark(#4b5a70, #b2c0d7); }
+        .demo-nav {
+            display: flex;
+            flex-wrap: wrap;
+            gap: .45rem;
+            margin: 1.25rem 0;
+            border-bottom: 1px solid light-dark(#d7dfeb, #344359);
+        }
+        .demo-nav a {
+            padding: .65rem .85rem;
+            border-bottom: 2px solid transparent;
+            color: light-dark(#4b5a70, #b2c0d7);
+            font-weight: 600;
+            text-decoration: none;
+        }
+        .demo-nav a:hover { color: inherit; }
+        .demo-nav a[aria-current="page"] {
+            border-bottom-color: light-dark(#3157b6, #a1b8ff);
+            color: light-dark(#25489d, #c3d2ff);
+        }
+        .example {
+            margin: .75rem 0 1.25rem;
+            padding: .7rem .85rem;
+            overflow-x: auto;
+            border-radius: .4rem;
+            background: light-dark(#e7edf7, #1d2a40);
+        }
         .table-panel {
             padding: clamp(.8rem, 3vw, 1.4rem);
             border: 1px solid light-dark(#d7dfeb, #344359);
@@ -33,6 +59,13 @@
     <main>
         <h1>Users</h1>
         <p>DataTables with Laravel Rust and SQLite</p>
+        <nav class="demo-nav" aria-label="Data source">
+            <a href="/?source=eloquent" data-source="eloquent">Eloquent</a>
+            <a href="/?source=query" data-source="query">Query Builder</a>
+            <a href="/?source=collection" data-source="collection">Collection</a>
+        </nav>
+        <p id="source-description"></p>
+        <pre class="example"><code id="source-example"></code></pre>
         <div class="table-panel">
             <table id="users" class="display striped" aria-label="Users">
                 <thead>
@@ -47,8 +80,32 @@
     </main>
     <script src="https://cdn.datatables.net/3.1.6/js/dataTables.js"></script>
     <script>
+        const demos = new Map([
+            ['eloquent', {
+                endpoint: '/users/data',
+                description: 'SQLite searches, sorts, and pages the rows. Laravel Rust loads the resulting page as User models.',
+                example: 'datatables.eloquent(User::query()).json().await'
+            }],
+            ['query', {
+                endpoint: '/users/query',
+                description: 'The query builder leaves searching, sorting, and paging to SQLite and returns the requested display rows.',
+                example: 'datatables.query(db::table("users")).json().await'
+            }],
+            ['collection', {
+                endpoint: '/users/collection',
+                description: 'The demo loads the users into memory and passes the rows to the collection engine.',
+                example: 'datatables.collection(rows).json()'
+            }]
+        ]);
+        const requested = new URLSearchParams(location.search).get('source');
+        const source = demos.has(requested) ? requested : 'eloquent';
+        const demo = demos.get(source);
+        document.querySelector(`[data-source="${source}"]`).setAttribute('aria-current', 'page');
+        document.querySelector('#source-description').textContent = demo.description;
+        document.querySelector('#source-example').textContent = demo.example;
+
         new DataTable('#users', {
-            ajax: '/users/data',
+            ajax: demo.endpoint,
             processing: true,
             serverSide: true,
             columns: [
