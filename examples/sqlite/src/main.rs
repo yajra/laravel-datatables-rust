@@ -5,7 +5,7 @@ use laravel::{
     model::model,
     prelude::*,
 };
-use laravel_datatables_rust::{DataTables, Page, UserRow as TableUser};
+use laravel_datatables::{DataTables, Page, UserRow as TableUser};
 
 #[model]
 pub struct User {

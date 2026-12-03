@@ -4,7 +4,7 @@ Serve server-side DataTables responses from Laravel Rust model queries. This rep
 
 ```rust
 use laravel::axum::Json;
-use laravel_datatables_rust::{DataTables, Page};
+use laravel_datatables::{DataTables, Page};
 
 async fn users(datatables: DataTables) -> laravel::Result<Json<Page>> {
     datatables.query(User::query()).json().await

@@ -679,7 +679,7 @@ dependencies = [
 name = "datatables-sqlite-demo"
 version = "0.1.0"
 dependencies = [
- "laravel-datatables-rust",
+ "laravel-datatables",
  "laravel-rust",
 ]
 
@@ -1607,7 +1607,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "laravel-datatables-rust"
+name = "laravel-datatables"
 version = "0.1.0"
 dependencies = [
  "laravel-rust",

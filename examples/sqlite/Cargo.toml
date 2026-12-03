@@ -6,4 +6,4 @@ publish = false
 
 [dependencies]
 laravel = { workspace = true, features = ["database-sqlite"] }
-laravel-datatables-rust = { path = "../.." }
+laravel-datatables = { path = "../.." }
