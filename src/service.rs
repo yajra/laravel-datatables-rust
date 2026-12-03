@@ -35,7 +35,6 @@ pub(crate) fn request_uri() -> laravel::Result<String> {
 
 /// A request-scoped service that owns the HTML, query, and table configuration.
 pub trait DataTable: Default + Send {
-    type Query: Send;
     /// Construct the service. Override this when the application needs request parameters.
     fn from_request(_request: &DataTables) -> laravel::Result<Self> {
         Ok(Self::default())
@@ -47,16 +46,8 @@ pub trait DataTable: Default + Send {
         ViewData::new()
     }
 
-    /// Get the application-defined source for this request.
-    fn query(&self) -> impl Future<Output = laravel::Result<Self::Query>> + Send;
-
-    /// Select the table engine. The package supplies its request and columns.
-    fn table(self, query: Self::Query) -> impl TableSource;
-
-    /// The download filename stem. CSV exports append `.csv`.
-    fn filename(&self) -> &str {
-        "export"
-    }
+    /// Select the query and table engine. The package supplies its request and columns.
+    fn table(&self) -> impl TableSource;
 
     /// Render the view for a page visit, or return the table's JSON or export response.
     fn render(view_path: &str) -> impl Future<Output = laravel::Result<Response>> + Send {
@@ -65,13 +56,13 @@ pub trait DataTable: Default + Send {
             let service = Self::from_request(&request)?;
             let html = service.html();
             if request.expects_data() {
-                let disposition = request
-                    .csv
-                    .then(|| csv_attachment(service.filename()))
-                    .transpose()?;
+                let disposition = if request.csv {
+                    html.csv_filename().map(csv_attachment).transpose()?
+                } else {
+                    None
+                };
                 request.columns = html.into_columns();
-                let query = service.query().await?;
-                let mut response = service.table(query).respond(request).await?;
+                let mut response = service.table().respond(request).await?;
                 if let Some(disposition) = disposition
                     && response.status().is_success()
                     && response
@@ -109,6 +100,6 @@ fn csv_attachment(filename: &str) -> laravel::Result<HeaderValue> {
     }
 
     Ok(HeaderValue::from_str(&format!(
-        "attachment; filename=\"{filename}.csv\""
+        "attachment; filename=\"{filename}\""
     ))?)
 }

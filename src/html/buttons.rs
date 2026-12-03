@@ -27,6 +27,10 @@ impl Button {
         }
     }
 
+    pub(super) fn csv_filename(&self) -> Option<&str> {
+        self.filename.as_deref()
+    }
+
     pub const fn reload() -> Self {
         Self {
             kind: ButtonKind::Reload,

@@ -19,11 +19,11 @@
             </figure>
             <figure>
                 <figcaption>Table source</figcaption>
-                <pre class="example"><code>Table::eloquent(query)</code></pre>
+                <pre class="example"><code>Table::eloquent(User::query())</code></pre>
             </figure>
             <figure>
                 <figcaption>Toolbar configuration</figcaption>
-                <pre class="example"><code>.buttons([Button::reload(), Button::reset(), Button::csv(format!("{}.csv", self.filename()))])</code></pre>
+                <pre class="example"><code>.buttons([Button::reload(), Button::reset(), Button::csv("users.csv")])</code></pre>
             </figure>
         </div>
 {% endblock %}

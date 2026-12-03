@@ -74,6 +74,10 @@ impl HtmlBuilder {
         self
     }
 
+    pub(crate) fn csv_filename(&self) -> Option<&str> {
+        self.buttons.iter().find_map(Button::csv_filename)
+    }
+
     pub(crate) fn into_columns(self) -> Vec<Column> {
         self.columns
     }

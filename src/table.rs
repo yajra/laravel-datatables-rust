@@ -12,7 +12,7 @@ use serde::Serialize;
 use crate::{CollectionColumn, DataTables};
 
 /// A table source awaiting the request and columns supplied by the package.
-pub trait TableSource {
+pub trait TableSource: Send {
     fn respond(self, request: DataTables)
     -> impl Future<Output = laravel::Result<Response>> + Send;
 }
@@ -21,6 +21,17 @@ pub trait TableSource {
 pub struct Table;
 
 impl Table {
+    /// Resolve a table source asynchronously when the data response is requested.
+    pub fn deferred<F, S>(source: F) -> impl TableSource
+    where
+        F: Future<Output = laravel::Result<S>> + Send,
+        S: TableSource,
+    {
+        DeferredTable(
+            move |request: DataTables| async move { source.await?.respond(request).await },
+        )
+    }
+
     pub fn eloquent<M: Model + Serialize>(query: Builder<M>) -> impl TableSource {
         DeferredTable(
             move |request: DataTables| async move { request.eloquent(query).respond().await },

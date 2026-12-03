@@ -1,4 +1,4 @@
-use laravel::{axum::response::Response, db};
+use laravel::axum::response::Response;
 use laravel_datatables::{
     Column, DataTable, Table, TableSource,
     html::{Button, Direction, HtmlBuilder},
@@ -14,8 +14,6 @@ pub(super) async fn show() -> laravel::Result<Response> {
 struct UsersDataTable;
 
 impl DataTable for UsersDataTable {
-    type Query = db::Builder<User>;
-
     fn html(&self) -> HtmlBuilder {
         HtmlBuilder::new("users")
             .label("Users")
@@ -31,22 +29,10 @@ impl DataTable for UsersDataTable {
             .order_by(0, Direction::Asc)
             .page_length(25)
             .paging_type("simple_numbers")
-            .buttons([
-                Button::reload(),
-                Button::reset(),
-                Button::csv(format!("{}.csv", self.filename())),
-            ])
+            .buttons([Button::reload(), Button::reset(), Button::csv("users.csv")])
     }
 
-    async fn query(&self) -> laravel::Result<Self::Query> {
-        Ok(User::query())
-    }
-
-    fn table(self, query: Self::Query) -> impl TableSource {
-        Table::eloquent(query)
-    }
-
-    fn filename(&self) -> &str {
-        "users"
+    fn table(&self) -> impl TableSource {
+        Table::eloquent(User::query())
     }
 }
