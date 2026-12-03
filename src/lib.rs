@@ -6,16 +6,15 @@ mod database;
 
 use std::collections::HashMap;
 
-use collection::{IdOrder, user_page};
-pub use collection::{Page, UserRow};
-pub use database::{EloquentDataTable, QueryDataTable};
+pub use collection::{CollectionColumn, CollectionDataTable};
+pub use database::{Column, EloquentDataTable, QueryDataTable};
 use laravel::axum::{
-    Json,
     extract::{FromRequestParts, Query},
     http::{StatusCode, request::Parts},
     response::{IntoResponse, Response},
 };
-use laravel::{db::Builder, model::Model};
+use laravel::db::Builder;
+use serde::Serialize;
 
 /// DataTables parameters extracted from the current HTTP request.
 pub struct DataTables {
@@ -23,7 +22,7 @@ pub struct DataTables {
     start: i64,
     length: i64,
     search: String,
-    order: IdOrder,
+    order: Option<(usize, bool)>,
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for DataTables {
@@ -44,24 +43,18 @@ impl<S: Send + Sync> FromRequestParts<S> for DataTables {
         } else {
             -1
         };
-        let order = match query.get("order[0][column]").map(String::as_str) {
-            None => IdOrder::Input,
-            Some("0") => {
-                if query
+        let order = query
+            .get("order[0][column]")
+            .map(|index| {
+                let index = index.parse::<usize>().map_err(|_| {
+                    (StatusCode::BAD_REQUEST, "Invalid column index").into_response()
+                })?;
+                let ascending = query
                     .get("order[0][dir]")
-                    .is_some_and(|direction| direction.eq_ignore_ascii_case("asc"))
-                {
-                    IdOrder::Ascending
-                } else {
-                    IdOrder::Descending
-                }
-            }
-            Some(_) => {
-                return Err(
-                    (StatusCode::BAD_REQUEST, "Only order by id is supported").into_response()
-                );
-            }
-        };
+                    .is_some_and(|direction| direction.eq_ignore_ascii_case("asc"));
+                Ok((index, ascending))
+            })
+            .transpose()?;
 
         Ok(Self {
             draw: integer("draw", 0),
@@ -73,41 +66,57 @@ impl<S: Send + Sync> FromRequestParts<S> for DataTables {
     }
 }
 
+/// A server-side DataTables response containing rows of the caller's type.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page<T> {
+    pub draw: i64,
+    pub records_total: usize,
+    pub records_filtered: usize,
+    pub data: Vec<T>,
+}
+
 impl DataTables {
-    /// Process a SQL query that selects an integer `id` and text `name`.
+    /// Process a SQL query and decode its page into a caller-selected row type.
     pub fn query<M>(self, query: Builder<M>) -> QueryDataTable<M> {
         QueryDataTable::new(self, query)
     }
 
-    /// Process a typed model query and convert the resulting page to display rows.
-    pub fn eloquent<M: Model + Into<UserRow>>(self, query: Builder<M>) -> EloquentDataTable<M> {
+    /// Process a typed model query and return the models on the requested page.
+    pub fn eloquent<M>(self, query: Builder<M>) -> EloquentDataTable<M> {
         EloquentDataTable::new(self, query)
     }
 
     /// Process rows already loaded in memory.
-    pub fn collection(self, rows: Vec<UserRow>) -> CollectionDataTable {
-        CollectionDataTable {
-            request: self,
-            rows,
-        }
+    pub fn collection<T: Serialize>(self, rows: Vec<T>) -> CollectionDataTable<T> {
+        CollectionDataTable::new(self, rows)
     }
-}
 
-pub struct CollectionDataTable {
-    request: DataTables,
-    rows: Vec<UserRow>,
-}
+    fn ordered_column<'a, T>(
+        &self,
+        columns: &'a [T],
+        orderable: impl FnOnce(&T) -> bool,
+    ) -> laravel::Result<Option<(&'a T, bool)>> {
+        self.order
+            .map(|(index, ascending)| {
+                let column = columns
+                    .get(index)
+                    .filter(|column| orderable(column))
+                    .ok_or_else(|| {
+                        laravel::abort_with(400, "The requested column is not orderable")
+                    })?;
+                Ok((column, ascending))
+            })
+            .transpose()
+    }
 
-impl CollectionDataTable {
-    pub fn json(self) -> Json<Page> {
-        let DataTables {
-            draw,
-            start,
-            length,
-            search,
-            order,
-        } = self.request;
-        Json(user_page(&self.rows, draw, start, length, &search, order))
+    fn page<T>(&self, total: usize, filtered: usize, data: Vec<T>) -> Page<T> {
+        Page {
+            draw: self.draw,
+            records_total: total,
+            records_filtered: filtered,
+            data,
+        }
     }
 }
 

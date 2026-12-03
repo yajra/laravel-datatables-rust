@@ -84,17 +84,17 @@
             ['eloquent', {
                 endpoint: '/users/data',
                 description: 'SQLite searches, sorts, and pages the rows. Laravel Rust loads the resulting page as User models.',
-                example: 'datatables.eloquent(User::query()).json().await'
+                example: 'datatables.eloquent(User::query()).columns(user_columns()).json().await'
             }],
             ['query', {
                 endpoint: '/users/query',
                 description: 'The query builder leaves searching, sorting, and paging to SQLite and returns the requested display rows.',
-                example: 'datatables.query(db::table("users")).json().await'
+                example: 'datatables.query(db::table("users")).columns(user_columns()).json::<User>().await'
             }],
             ['collection', {
                 endpoint: '/users/collection',
                 description: 'The demo loads the users into memory and passes the rows to the collection engine.',
-                example: 'datatables.collection(rows).json()'
+                example: 'datatables.collection(rows).columns(collection_columns).json()'
             }]
         ]);
         const requested = new URLSearchParams(location.search).get('source');
@@ -110,7 +110,7 @@
             serverSide: true,
             columns: [
                 { data: 'id' },
-                { data: 'name', orderable: false }
+                { data: 'name', orderable: false, render: DataTable.render.text() }
             ],
             order: [[0, 'asc']],
             orderMulti: false,

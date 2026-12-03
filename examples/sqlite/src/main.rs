@@ -7,7 +7,7 @@ use laravel::{
     model::model,
     prelude::*,
 };
-use laravel_datatables::{DataTables, Page, UserRow as TableUser};
+use laravel_datatables::{CollectionColumn, Column, DataTables, Page};
 
 #[model]
 pub struct User {
@@ -15,30 +15,39 @@ pub struct User {
     pub name: String,
 }
 
-impl From<User> for TableUser {
-    fn from(user: User) -> Self {
-        Self {
-            id: user.id,
-            name: user.name,
-        }
-    }
+fn user_columns() -> [Column; 2] {
+    [Column::new("id"), Column::new("name").orderable(false)]
 }
 
 async fn index() -> Html<&'static str> {
     Html(include_str!("../users.html"))
 }
 
-async fn users(datatables: DataTables) -> laravel::Result<Json<Page>> {
-    datatables.eloquent(User::query()).json().await
+async fn users(datatables: DataTables) -> laravel::Result<Json<Page<User>>> {
+    datatables
+        .eloquent(User::query())
+        .columns(user_columns())
+        .json()
+        .await
 }
 
-async fn users_query(datatables: DataTables) -> laravel::Result<Json<Page>> {
-    datatables.query(db::table("users")).json().await
+async fn users_query(datatables: DataTables) -> laravel::Result<Json<Page<User>>> {
+    datatables
+        .query(db::table("users"))
+        .columns(user_columns())
+        .json()
+        .await
 }
 
-async fn users_collection(datatables: DataTables) -> laravel::Result<Json<Page>> {
-    let rows = db::table("users").get::<TableUser>().await?;
-    Ok(datatables.collection(rows).json())
+async fn users_collection(datatables: DataTables) -> laravel::Result<Json<Page<User>>> {
+    let rows = User::query().get().await?;
+    datatables
+        .collection(rows)
+        .columns([
+            CollectionColumn::new(|user: &User| &user.id),
+            CollectionColumn::new(|user: &User| &user.name).orderable(false),
+        ])
+        .json()
 }
 
 fn configure() -> ApplicationBuilder {

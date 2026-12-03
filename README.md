@@ -3,19 +3,37 @@
 Serve server-side DataTables responses from Laravel Rust models, SQL query builders, and in-memory collections. This repository contains the Rust crate and a runnable SQLite example.
 
 ```rust
-// Typed model builder. User implements Into<UserRow>.
-datatables.eloquent(User::query()).json().await
+use laravel_datatables::{CollectionColumn, Column, DataTables};
 
-// SQL builder. The query must select an integer id and a text name.
-datatables.query(db::table("users")).json().await
+// Return the models selected by the SQL query.
+datatables
+    .eloquent(Product::query())
+    .columns([Column::new("sku"), Column::new("stock")])
+    .json()
+    .await
 
-// Rows already available in memory.
-datatables.collection(rows).json()
+// Decode SQL results into an application struct implementing FromRow and Serialize.
+datatables
+    .query(db::table("products"))
+    .columns([Column::new("sku"), Column::new("stock")])
+    .json::<ProductSummary>()
+    .await
+
+// Operate on application rows already in memory.
+datatables
+    .collection(products)
+    .columns([
+        CollectionColumn::new(|product: &Product| &product.sku),
+        CollectionColumn::new(|product: &Product| &product.stock),
+    ])
+    .json()
 ```
 
-In each example, `datatables: DataTables` is a handler parameter extracted from the HTTP request. The example targets an `id` and `name` table. Pass database builders before adding pagination. Existing query constraints are retained, and a requested sort replaces existing ordering. `query(User::query())` also works when you want display rows directly.
+Laravel Rust extracts the `datatables: DataTables` handler parameter from the request. Define columns in client table order and use `.searchable(false)` or `.orderable(false)` to restrict operations. SQL column names come from the server configuration. Collection accessors return fields implementing `Display` and `Ord`.
 
-`eloquent` and `query` run counts, global search, ID ordering, and pagination in SQL. `eloquent` hydrates models for the requested page and honors eager loading on the supplied builder. SQLite SQL search follows SQLite's case matching rules. `collection` filters, sorts, and paginates the supplied rows in memory.
+The SQL paths count, filter, sort, and paginate in the database. Pass builders before pagination. Existing query constraints are retained, and a requested sort replaces existing ordering. The model path also retains the builder’s eager loading. SQLite SQL search follows SQLite's case matching rules.
+
+The response is a `Page<T>` containing the selected model or row type. Its JSON preserves the row's serialized values. The demo renders text fields with `DataTable.render.text()`.
 
 ## Run the SQLite demo
 

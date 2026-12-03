@@ -5,7 +5,11 @@ use laravel::testing::MakesHttpRequests;
 use super::*;
 
 fn test_app() -> Application {
-    configure()
+    sqlite_test_app(configure())
+}
+
+fn sqlite_test_app(builder: ApplicationBuilder) -> Application {
+    builder
         .with_env("DB_CONNECTION", "sqlite")
         .with_env("DATABASE_URL", "sqlite::memory:")
         .with_env("DB_MAX_CONNECTIONS", "1")
@@ -41,7 +45,7 @@ async fn database_sources_count_filter_and_page_in_sql(app: Application) -> lara
             .assert_json_path("recordsTotal", 3)
             .assert_json_path("recordsFiltered", 2)
             .assert_json_count_at("data", 1)
-            .assert_json_path("data.0.name", "Alpha &amp; Beta");
+            .assert_json_path("data.0.name", "Alpha & Beta");
 
         let sql = statements.lock().unwrap();
         assert_eq!(sql.len(), 3, "{endpoint}: {sql:?}");
@@ -71,6 +75,61 @@ async fn database_sources_count_filter_and_page_in_sql(app: Application) -> lara
     let sql = statements.lock().unwrap();
     assert_eq!(sql.len(), 1, "{sql:?}");
     assert!(!sql[0].contains(" limit "), "{sql:?}");
+
+    Ok(())
+}
+
+#[model]
+pub struct Product {
+    pub id: i64,
+    pub sku: String,
+    pub stock: i64,
+}
+
+fn product_columns() -> [Column; 2] {
+    [Column::new("sku"), Column::new("stock").searchable(false)]
+}
+
+fn products_app() -> Application {
+    sqlite_test_app(Application::configure().with_routing(|routing, _| {
+        routing.api_prefix("").api(|routes| {
+            routes.get("/products/query", |table: DataTables| async move {
+                table
+                    .query(db::table("products"))
+                    .columns(product_columns())
+                    .json::<Product>()
+                    .await
+            });
+            routes.get("/products/model", |table: DataTables| async move {
+                table
+                    .eloquent(Product::query())
+                    .columns(product_columns())
+                    .json()
+                    .await
+            });
+        });
+    }))
+}
+
+#[laravel::test(app = products_app)]
+async fn database_paths_accept_other_models_and_columns(app: Application) -> laravel::Result<()> {
+    db::query!("CREATE TABLE products (id INTEGER PRIMARY KEY, sku TEXT, stock INTEGER)")
+        .statement()
+        .await?;
+    db::query!("INSERT INTO products VALUES (1, 'AX-1', 4), (2, 'AX-2', 2), (3, 'BY-1', 1)")
+        .statement()
+        .await?;
+
+    for endpoint in ["/products/query", "/products/model"] {
+        app.get(format!("{endpoint}?start=0&length=1&search%5Bvalue%5D=AX&order%5B0%5D%5Bcolumn%5D=1&order%5B0%5D%5Bdir%5D=asc"))
+            .await
+            .assert_ok()
+            .assert_json_path("recordsTotal", 3)
+            .assert_json_path("recordsFiltered", 2)
+            .assert_json_count_at("data", 1)
+            .assert_json_path("data.0.sku", "AX-2")
+            .assert_json_path("data.0.stock", 2);
+    }
 
     Ok(())
 }

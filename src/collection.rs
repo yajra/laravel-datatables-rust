@@ -1,126 +1,173 @@
-//! Searches, orders, and paginates user rows.
+//! Searches, orders, and paginates application-defined rows in memory.
 
+use std::{cmp::Ordering, fmt::Display};
+
+use laravel::axum::Json;
 use serde::Serialize;
 
-use crate::{page_window, search_terms};
+use crate::{DataTables, Page, page_window, search_terms};
 
-#[derive(Serialize, laravel::db::FromRow)]
-pub struct UserRow {
-    pub id: i64,
-    pub name: String,
+type Compare<T> = dyn Fn(&T, &T) -> Ordering + Send + Sync;
+type SearchText<T> = dyn Fn(&T) -> String + Send + Sync;
+
+/// A typed field accessor in the same position as its client-side column.
+pub struct CollectionColumn<T> {
+    compare: Box<Compare<T>>,
+    search_text: Box<SearchText<T>>,
+    searchable: bool,
+    orderable: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IdOrder {
-    Input,
-    Ascending,
-    Descending,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Page {
-    pub draw: i64,
-    pub records_total: usize,
-    pub records_filtered: usize,
-    pub data: Vec<UserRow>,
-}
-
-pub(crate) fn user_page(
-    rows: &[UserRow],
-    draw: i64,
-    start: i64,
-    length: i64,
-    search: &str,
-    order: IdOrder,
-) -> Page {
-    let terms: Vec<_> = search_terms(search).map(str::to_lowercase).collect();
-    let mut data: Vec<_> = rows
-        .iter()
-        .map(|row| UserRow {
-            id: row.id,
-            name: escape_html(&row.name),
-        })
-        .filter(|row| {
-            if terms.is_empty() {
-                return true;
-            }
-            let name = row.name.to_lowercase();
-            let id = row.id.to_string();
-            terms
-                .iter()
-                .all(|term| id.contains(term) || name.contains(term))
-        })
-        .collect();
-
-    match order {
-        IdOrder::Input => {}
-        IdOrder::Ascending => data.sort_by_key(|row| row.id),
-        IdOrder::Descending => data.sort_by_key(|row| std::cmp::Reverse(row.id)),
-    }
-
-    let records_filtered = data.len();
-    if let Some((offset, limit)) = page_window(start, length, records_filtered as u64) {
-        let offset = usize::try_from(offset).unwrap_or(usize::MAX);
-        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-        data = data.into_iter().skip(offset).take(limit).collect();
-    }
-
-    Page {
-        draw,
-        records_total: rows.len(),
-        records_filtered,
-        data,
-    }
-}
-
-pub(crate) fn escape_html(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&#039;"),
-            _ => escaped.push(character),
+impl<T: 'static> CollectionColumn<T> {
+    pub fn new<V: Display + Ord + ?Sized + 'static>(field: fn(&T) -> &V) -> Self {
+        Self {
+            compare: Box::new(move |left, right| field(left).cmp(field(right))),
+            search_text: Box::new(move |row| field(row).to_string().to_lowercase()),
+            searchable: true,
+            orderable: true,
         }
     }
-    escaped
+
+    pub const fn searchable(mut self, searchable: bool) -> Self {
+        self.searchable = searchable;
+        self
+    }
+
+    pub const fn orderable(mut self, orderable: bool) -> Self {
+        self.orderable = orderable;
+        self
+    }
+}
+
+pub struct CollectionDataTable<T> {
+    request: DataTables,
+    rows: Vec<T>,
+    columns: Vec<CollectionColumn<T>>,
+}
+
+impl<T: Serialize> CollectionDataTable<T> {
+    pub(crate) fn new(request: DataTables, rows: Vec<T>) -> Self {
+        Self {
+            request,
+            rows,
+            columns: Vec::new(),
+        }
+    }
+
+    pub fn columns(mut self, columns: impl IntoIterator<Item = CollectionColumn<T>>) -> Self {
+        self.columns = columns.into_iter().collect();
+        self
+    }
+
+    pub fn json(self) -> laravel::Result<Json<Page<T>>> {
+        let Self {
+            request,
+            mut rows,
+            columns,
+        } = self;
+        let order = request.ordered_column(&columns, |column| column.orderable)?;
+        let total = rows.len();
+        let terms: Vec<_> = search_terms(&request.search)
+            .map(str::to_lowercase)
+            .collect();
+        let searchable: Vec<_> = columns.iter().filter(|column| column.searchable).collect();
+
+        if !terms.is_empty() && !searchable.is_empty() {
+            rows.retain(|row| {
+                let values: Vec<_> = searchable
+                    .iter()
+                    .map(|column| (column.search_text)(row))
+                    .collect();
+                terms
+                    .iter()
+                    .all(|term| values.iter().any(|value| value.contains(term)))
+            });
+        }
+        if let Some((column, ascending)) = order {
+            rows.sort_by(|left, right| {
+                let order = (column.compare)(left, right);
+                if ascending { order } else { order.reverse() }
+            });
+        }
+
+        let filtered = rows.len();
+        if let Some((offset, limit)) = page_window(request.start, request.length, filtered as u64) {
+            let offset = usize::try_from(offset).unwrap_or(usize::MAX);
+            let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+            rows = rows.into_iter().skip(offset).take(limit).collect();
+        }
+        Ok(Json(request.page(total, filtered, rows)))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn rows() -> Vec<UserRow> {
-        [
-            (5, "Grace Hopper"),
-            (2, "Alan Turing"),
-            (1, "Ada Lovelace"),
-            (8, "Émilie du Châtelet"),
+    #[derive(Serialize)]
+    struct Product {
+        title: &'static str,
+        price: u32,
+    }
+
+    fn products() -> Vec<Product> {
+        vec![
+            Product {
+                title: "Red Hat",
+                price: 20,
+            },
+            Product {
+                title: "Blue Hat",
+                price: 3,
+            },
+            Product {
+                title: "Red Bag",
+                price: 10,
+            },
         ]
-        .into_iter()
-        .map(|(id, name)| UserRow {
-            id,
-            name: name.into(),
-        })
-        .collect()
     }
 
     #[test]
-    fn filters_terms_across_columns_and_counts_before_paging() {
-        let page = user_page(&rows(), 7, 0, 1, "2 TURING", IdOrder::Ascending);
+    fn searches_caller_defined_fields_and_counts_before_paging() -> laravel::Result<()> {
+        let request = DataTables {
+            draw: 7,
+            start: 0,
+            length: 1,
+            search: "3 HAT".into(),
+            order: Some((1, true)),
+        };
+        let Json(page) = request
+            .collection(products())
+            .columns([
+                CollectionColumn::new(|product: &Product| &product.title),
+                CollectionColumn::new(|product: &Product| &product.price),
+            ])
+            .json()?;
         assert_eq!(page.draw, 7);
-        assert_eq!(page.records_total, 4);
+        assert_eq!(page.records_total, 3);
         assert_eq!(page.records_filtered, 1);
-        assert_eq!(page.data[0].name, "Alan Turing");
+        assert_eq!(page.data[0].title, "Blue Hat");
+        Ok(())
     }
 
     #[test]
-    fn negative_start_is_relative_to_filtered_results() {
-        let page = user_page(&rows(), 8, -1, 1, "a", IdOrder::Descending);
-        assert_eq!(page.records_filtered, 3);
-        assert_eq!(page.data[0].id, 1);
+    fn negative_start_is_relative_to_filtered_results() -> laravel::Result<()> {
+        let request = DataTables {
+            draw: 8,
+            start: -1,
+            length: 1,
+            search: "red".into(),
+            order: Some((1, false)),
+        };
+        let Json(page) = request
+            .collection(products())
+            .columns([
+                CollectionColumn::new(|product: &Product| &product.title),
+                CollectionColumn::new(|product: &Product| &product.price),
+            ])
+            .json()?;
+        assert_eq!(page.records_filtered, 2);
+        assert_eq!(page.data[0].price, 10);
+        Ok(())
     }
 }
