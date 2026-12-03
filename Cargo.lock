@@ -679,8 +679,24 @@ dependencies = [
 name = "datatables-sqlite-demo"
 version = "0.1.0"
 dependencies = [
+ "debugbar-for-laravel-rust",
  "laravel-datatables",
  "laravel-rust",
+]
+
+[[package]]
+name = "debugbar-for-laravel-rust"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a92db3fab7e9c3927fb098be9e082a8bdb84432ce2e28287a28e530bc0711c44"
+dependencies = [
+ "axum",
+ "laravel-rust",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

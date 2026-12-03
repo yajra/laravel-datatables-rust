@@ -87,8 +87,11 @@ cd examples/sqlite
 sqlite3 -bail database/users.sqlite < database/demo.sql
 DB_CONNECTION=sqlite DATABASE_URL=sqlite://database/users.sqlite \
   APP_URL=http://127.0.0.1:18348 SESSION_DRIVER=memory \
+  APP_KEY="base64:$(openssl rand -base64 32)" APP_DEBUG=true DEBUGBAR_STORAGE=memory \
   cargo run --locked -- serve --host=127.0.0.1 --port=18348
 ```
+
+The local demo enables Debugbar with `APP_DEBUG=true`. Open the bar at the bottom of the page to inspect requests, SQLite queries, and timings.
 
 Open the demo and switch data sources using the links above the table:
 
