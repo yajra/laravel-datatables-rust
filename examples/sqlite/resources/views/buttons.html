@@ -56,7 +56,7 @@ laravel-datatables = { path = ".." }{% endraw %}</code></pre>
     model::model,
 };
 use laravel_datatables::{
-    Column, DataTable, DataTablesServiceProvider, Table, TableSource, datatable_request,
+    Column, DataTable, DataTablesServiceProvider, Table, TableSource,
     html::{Button, HtmlBuilder},
 };
 
@@ -96,7 +96,7 @@ fn main() -&gt; std::process::ExitCode {
         })
         .with_routing(|routing, _| {
             routing.api_prefix("").api(|routes| {
-                routes.get("/buttons", buttons).middleware(datatable_request);
+                routes.get("/buttons", buttons);
             });
         })
         .run()

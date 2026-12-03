@@ -14,7 +14,7 @@ use crate::{DataTables, TableSource, html::HtmlBuilder};
 
 const REQUEST_URI: &str = "laravel_datatables.request_uri";
 
-/// Make the current request available to a table service on this route.
+/// Capture the current request. `DataTablesServiceProvider` registers this automatically.
 #[middleware]
 pub async fn datatable_request(request: Request, next: Next) -> laravel::http::Response {
     context::add_hidden(REQUEST_URI, request.uri().to_string());
@@ -29,7 +29,7 @@ pub(crate) fn request_uri() -> laravel::Result<String> {
     }
     Err(laravel::abort_with(
         500,
-        "DataTable service requires datatable_request middleware",
+        "Register DataTablesServiceProvider to use DataTable services",
     ))
 }
 

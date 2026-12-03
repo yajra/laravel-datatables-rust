@@ -8,15 +8,16 @@ pub use column::Column;
 use serde::Serialize;
 
 /// JavaScript module that mounts the table and its optional toolbar.
-pub const SCRIPT: &str = include_str!("../resources/js/datatables.js");
+pub const SCRIPT: &str = include_str!("../public/datatables.js");
 
-/// Registers the bundled DataTables module at `/vendor/datatables/datatables.js`.
+/// Registers the bundled JavaScript and captures the current request for table services.
 pub struct DataTablesServiceProvider;
 
 impl laravel::foundation::ServiceProvider for DataTablesServiceProvider {
     fn register(&self, app: &mut laravel::container::Registrar) {
         app.routing()
-            .assets("datatables", laravel::embed!("resources/js"));
+            .assets("datatables", laravel::embed!("public"));
+        app.middleware().append(crate::service::datatable_request);
     }
 }
 

@@ -49,7 +49,7 @@ impl<S: Send + Sync> FromRequestParts<S> for DataTables {
 }
 
 impl DataTables {
-    /// Read the current HTTP request after `datatable_request` middleware captures it.
+    /// Read the current HTTP request captured by `DataTablesServiceProvider`.
     pub fn current() -> laravel::Result<Self> {
         let uri = service::request_uri()?
             .parse::<Uri>()
