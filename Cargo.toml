@@ -1,0 +1,19 @@
+[package]
+name = "laravel-datatables-rust"
+version = "0.1.0"
+edition = "2024"
+description = "DataTables server-side responses for Laravel Rust"
+license = "MIT"
+repository = "https://github.com/yajra/laravel-datatables-rust"
+publish = false
+
+[workspace]
+members = ["examples/sqlite"]
+resolver = "3"
+
+[workspace.dependencies]
+laravel = { package = "laravel-rust", version = "=0.1.4", default-features = false }
+
+[dependencies]
+laravel = { workspace = true, features = ["database-sqlite"] }
+serde = { version = "1", features = ["derive"] }

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Users | DataTables for Laravel Rust</title>
+    <link rel="icon" href="data:,">
+
+    <link rel="stylesheet" href="https://cdn.datatables.net/3.1.6/css/dataTables.dataTables.css">
+    <style>
+        :root {
+            color-scheme: light dark;
+            font-family: system-ui, sans-serif;
+            color: light-dark(#172235, #e7edf8);
+            background: light-dark(#f2f5f9, #101722);
+        }
+        body { margin: 0; }
+        main { max-width: 54rem; margin: 0 auto; padding: clamp(1rem, 5vw, 3rem); }
+        h1 { margin: 0; font-size: 2rem; letter-spacing: -.035em; }
+        p { margin: .45rem 0 1.5rem; color: light-dark(#4b5a70, #b2c0d7); }
+        .table-panel {
+            padding: clamp(.8rem, 3vw, 1.4rem);
+            border: 1px solid light-dark(#d7dfeb, #344359);
+            border-radius: .9rem;
+            background: light-dark(#fff, #192333);
+        }
+        table { width: 100%; }
+        #users th:first-child { width: 20%; }
+        :focus-visible { outline: 2px solid #527cf9; outline-offset: 3px; }
+    </style>
+</head>
+<body>
+    <main>
+        <h1>Users</h1>
+        <p>DataTables with Laravel Rust and SQLite</p>
+        <div class="table-panel">
+            <table id="users" class="display striped" aria-label="Users">
+                <thead>
+                    <tr>
+                        <th scope="col">ID</th>
+                        <th scope="col">Name</th>
+                    </tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+        </div>
+    </main>
+    <script src="https://cdn.datatables.net/3.1.6/js/dataTables.js"></script>
+    <script>
+        new DataTable('#users', {
+            ajax: '/users/data',
+            processing: true,
+            serverSide: true,
+            columns: [
+                { data: 'id' },
+                { data: 'name', orderable: false }
+            ],
+            order: [[0, 'asc']],
+            orderMulti: false,
+            pageLength: 2,
+            lengthMenu: [2, 4],
+            pagingType: 'simple_numbers'
+        });
+    </script>
+</body>
+</html>
