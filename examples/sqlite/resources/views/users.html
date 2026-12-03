@@ -1,87 +1,10 @@
-<!doctype html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Users | DataTables for Laravel Rust</title>
-    <link rel="icon" href="data:,">
-
-    <link rel="stylesheet" href="https://cdn.datatables.net/3.1.6/css/dataTables.dataTables.css">
-    <style>
-        :root {
-            color-scheme: light dark;
-            font-family: system-ui, sans-serif;
-            color: light-dark(#172235, #e7edf8);
-            background: light-dark(#f2f5f9, #101722);
-        }
-        body { margin: 0; }
-        main { max-width: 54rem; margin: 0 auto; padding: clamp(1rem, 5vw, 3rem); }
-        h1 { margin: 0; font-size: 2rem; letter-spacing: -.035em; }
-        p { margin: .45rem 0; color: light-dark(#4b5a70, #b2c0d7); }
-        .demo-nav {
-            display: flex;
-            flex-wrap: wrap;
-            gap: .45rem;
-            margin: 1.25rem 0;
-            border-bottom: 1px solid light-dark(#d7dfeb, #344359);
-        }
-        .demo-nav a {
-            padding: .65rem .85rem;
-            border-bottom: 2px solid transparent;
-            color: light-dark(#4b5a70, #b2c0d7);
-            font-weight: 600;
-            text-decoration: none;
-        }
-        .demo-nav a:hover { color: inherit; }
-        .demo-nav a[aria-current="page"] {
-            border-bottom-color: light-dark(#3157b6, #a1b8ff);
-            color: light-dark(#25489d, #c3d2ff);
-        }
-        .examples {
-            display: grid;
-            gap: .75rem;
-            margin: .75rem 0 1.25rem;
-        }
-        .examples figure { min-width: 0; margin: 0; }
-        .examples figcaption { margin-bottom: .35rem; font-size: .875rem; font-weight: 600; }
-        .example {
-            margin: 0;
-            padding: .7rem .85rem;
-            overflow-x: auto;
-            border-radius: .4rem;
-            background: light-dark(#e7edf7, #1d2a40);
-        }
-        .table-panel {
-            padding: clamp(.8rem, 3vw, 1.4rem);
-            border: 1px solid light-dark(#d7dfeb, #344359);
-            border-radius: .9rem;
-            background: light-dark(#fff, #192333);
-        }
-        .dt-rust-buttons {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: .5rem;
-        }
-        .dt-rust-buttons button {
-            padding: .45rem .75rem;
-            border: 1px solid light-dark(#b6c7e2, #576b8a);
-            border-radius: .4rem;
-            background: light-dark(#edf3ff, #263957);
-            color: light-dark(#244570, #e7edf8);
-            font: inherit;
-            cursor: pointer;
-        }
-        .dt-rust-buttons button:disabled { opacity: .65; cursor: progress; }
-        .dt-rust-buttons button:hover:enabled { background: light-dark(#dbe8ff, #344b73); }
-        #table-status:empty { display: none; }
-        table { width: 100%; }
-        #users th:first-child { width: 20%; }
-        :focus-visible { outline: 2px solid #527cf9; outline-offset: 3px; }
-    </style>
-</head>
-<body>
-    <main>
+{% extends "demo_layout" %}
+{% block title %}Users{% endblock %}
+{% block content %}
+        <nav class="demo-nav section-nav" aria-label="Demos">
+            <a href="/" aria-current="page">Data sources</a>
+            <a href="/buttons">Buttons Service</a>
+        </nav>
         <h1>Users</h1>
         <p>DataTables with Laravel Rust and SQLite</p>
         <nav class="demo-nav" aria-label="Data source">
@@ -97,36 +20,30 @@
             </figure>
             <figure>
                 <figcaption>HTML template · MiniJinja</figcaption>
-                <pre class="example"><code id="html-example">{% raw %}{{ users_table }}{% endraw %}</code></pre>
+                <pre class="example"><code id="html-example">{% raw %}{{ datatable_table }}{% endraw %}</code></pre>
             </figure>
         </div>
         <div class="table-panel">
             <p id="table-status" role="status"></p>
-            {{ users_table }}
+            {{ datatable_table }}
         </div>
-        <div class="examples">
-            <figure>
-                <figcaption>Rust routes</figcaption>
-                <pre class="example"><code id="routes-example">{{ routes_example }}</code></pre>
-            </figure>
-        </div>
-    </main>
-    <script src="https://cdn.datatables.net/3.1.6/js/dataTables.js"></script>
+{% endblock %}
+{% block scripts %}
     <script type="module">
         import { mountDataTable } from '/assets/datatables-rust.js';
 
         const demos = new Map([
             ['eloquent', {
                 description: 'SQLite searches, sorts, and pages the rows. Laravel Rust loads the resulting page as User models.',
-                example: 'datatables.eloquent(User::query()).columns(user_columns()).json().await'
+                example: ["datatables", "    .eloquent(User::query())", "    .columns([", "        Column::new(\"id\").name(\"users.id\").title(\"ID\"),", "        Column::new(\"name\").name(\"users.name\").orderable(false),", "    ])", "    .respond()", "    .await"].join('\n')
             }],
             ['query', {
                 description: 'The query builder leaves searching, sorting, and paging to SQLite and returns the requested display rows.',
-                example: 'datatables.query(db::table("users")).columns(user_columns()).json::<User>().await'
+                example: ["datatables", "    .query(db::table(\"users\"))", "    .columns([", "        Column::new(\"id\").name(\"users.id\").title(\"ID\"),", "        Column::new(\"name\").name(\"users.name\").orderable(false),", "    ])", "    .respond::<User>()", "    .await"].join('\n')
             }],
             ['collection', {
                 description: 'The demo loads the users into memory and passes the rows to the collection engine.',
-                example: 'datatables.collection(rows).columns(collection_columns).json()'
+                example: ["datatables", "    .collection(rows)", "    .columns([", "        CollectionColumn::from_column(Column::new(\"id\").title(\"ID\"), |user: &User| &user.id),", "        CollectionColumn::from_column(", "            Column::new(\"name\").orderable(false),", "            |user: &User| &user.name,", "        ),", "    ])", "    .respond()"].join('\n')
             }]
         ]);
         const requested = new URLSearchParams(location.search).get('source');
@@ -144,5 +61,4 @@
             document.querySelector('#table-status').textContent = 'The table could not load. Refresh to try again.';
         }
     </script>
-</body>
-</html>
+{% endblock %}

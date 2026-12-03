@@ -56,7 +56,27 @@ let table = HtmlBuilder::new("products")
 
 Render the markup with `table.table()` and serve the builder as `Json<HtmlBuilder>` for the client options. Serve `laravel_datatables::html::SCRIPT` as a JavaScript module and call its `mountDataTable(tableElement, options)` export after loading DataTables. The demo uses this setup for all three sources.
 
-Reload retains the current page. Reset search clears the active search. CSV uses the visible, exportable columns and requests all matching rows from the active endpoint with `length=-1`, preserving search and order. The endpoint must support a full result request for server-side CSV. Native Excel, PDF, print actions, and the rest of the PHP plugin options are outside this first pass.
+Reload retains the current page. Reset search clears the active search.
+
+### Server-side CSV
+
+Use `Button::csv("products.csv")` in the HTML builder and return `.respond()` from the existing table handler:
+
+```rust
+async fn products(datatables: DataTables) -> laravel::Result<laravel::axum::response::Response> {
+    datatables.eloquent(Product::query()).columns(product_columns()).respond().await
+}
+```
+
+`.respond()` returns the normal JSON page. When the CSV button adds `action=csv` to the same request, the package returns a CSV attachment with all matching rows in the active order. Use `.respond::<Row>().await` for a SQL builder and `.respond()` for collections. For collection exports, build accessors with `CollectionColumn::from_column()` so the table and CSV share column definitions. `.json()` keeps an endpoint JSON-only.
+
+The export uses visible, exportable columns, selects values from the serialized row by `Column::data`, and uses column titles as headers. Dotted field paths and array indices are supported. SQL exports run without page bounds or count queries. CSV is buffered in memory. Native Excel, PDF, and print are outside this implementation.
+
+### Render from a table service
+
+Put the query, column definitions, and HTML builder on a type implementing `DataTable`. Its `html()` builds the table and defines the columns for display, search, ordering, and export. `query()` supplies the query, `table()` selects an engine such as `Table::eloquent(query)`, and `filename()` supplies the CSV filename stem. Attach the package's `datatable_request` middleware to the route. The handler calls `UsersDataTable::render("buttons").await`, and the package resolves the request and passes the `html()` columns to the engine. A page visit renders the named view. A request containing a DataTables `draw` or `action=csv` runs the service's data response on the same route.
+
+The service provides `datatable_table` for the rendered table markup and `datatable_options` for its browser configuration. Set the builder's AJAX URL to the view's route. See `examples/sqlite/src/buttons_demo.rs` and `examples/sqlite/resources/views/buttons.html` for the Buttons service and its dedicated view.
 
 ## Run the SQLite demo
 
@@ -75,6 +95,8 @@ Open the demo and switch data sources using the links above the table:
 - [Eloquent](http://127.0.0.1:18348/?source=eloquent) uses `/users/data`
 - [Query Builder](http://127.0.0.1:18348/?source=query) uses `/users/query`
 - [Collection](http://127.0.0.1:18348/?source=collection) uses `/users/collection`
+
+Open the [Buttons Service demo](http://127.0.0.1:18348/buttons) for a single Eloquent example of server-side CSV export.
 
 The demo renders `resources/views/users.html` with Laravel Rust’s MiniJinja engine. The handler passes the builder’s escaped table markup with `with_html()`, and the page loads DataTables JavaScript and CSS from the official CDN.
 

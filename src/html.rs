@@ -74,6 +74,10 @@ impl HtmlBuilder {
         self
     }
 
+    pub(crate) fn into_columns(self) -> Vec<Column> {
+        self.columns
+    }
+
     pub fn class(mut self, class: impl Into<String>) -> Self {
         self.class = class.into();
         self

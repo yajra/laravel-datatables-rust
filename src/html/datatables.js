@@ -35,7 +35,7 @@ export function mountDataTable(element, { buttons, ...options }) {
                     control.disabled = true;
                     status.textContent = 'Preparing CSV…';
                     try {
-                        await downloadCsv(table, options, button.filename);
+                        await downloadCsv(table, options, button);
                         status.textContent = 'CSV downloaded.';
                     } catch (error) {
                         status.textContent = error.message;
@@ -62,28 +62,20 @@ function addParams(query, params, prefix = '') {
     }
 }
 
-async function downloadCsv(table, options, filename) {
-    let rows;
+async function downloadCsv(table, options, button) {
     if (options.serverSide) {
-        const params = table.ajax.params();
-        if (!params) {
-            throw new Error('Wait for the table to load before exporting.');
-        }
         const url = new URL(table.ajax.url(), document.baseURI);
-        addParams(url.searchParams, { ...params, start: 0, length: -1 });
-        const response = await fetch(url, { headers: { Accept: 'application/json' } });
-        if (!response.ok) {
+        addParams(url.searchParams, tableParams(table));
+        url.searchParams.set('action', 'csv');
+        const response = await fetch(url, { headers: { Accept: 'text/csv' } });
+        if (!response.ok || !response.headers.get('content-type')?.startsWith('text/csv')) {
             throw new Error('CSV export failed. Try again.');
         }
-        const result = await response.json();
-        if (!Array.isArray(result.data) || result.data.length !== result.recordsFiltered) {
-            throw new Error('The server did not return all filtered rows.');
-        }
-        rows = result.data;
-    } else {
-        rows = table.rows({ search: 'applied', order: 'applied' }).data().toArray();
+        download(await response.blob(), button.filename);
+        return;
     }
 
+    const rows = table.rows({ search: 'applied', order: 'applied' }).data().toArray();
     const columns = options.columns
         .map((column, index) => ({ column, index }))
         .filter(({ column, index }) => column.exportable && table.column(index).visible());
@@ -97,7 +89,19 @@ async function downloadCsv(table, options, filename) {
         headers.map(csvField).join(','),
         ...rows.map(row => getters.map(get => csvField(get(row))).join(','))
     ].join('\r\n');
-    const url = URL.createObjectURL(new Blob(['\uFEFF', csv, '\r\n'], { type: 'text/csv;charset=utf-8' }));
+    download(new Blob(['\uFEFF', csv, '\r\n'], { type: 'text/csv;charset=utf-8' }), button.filename);
+}
+
+function tableParams(table) {
+    const params = table.ajax.params();
+    if (!params) {
+        throw new Error('Wait for the table to load before exporting.');
+    }
+    return params;
+}
+
+function download(blob, filename) {
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
     link.download = filename;

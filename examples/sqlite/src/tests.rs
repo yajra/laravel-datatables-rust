@@ -1,6 +1,9 @@
 use std::sync::{Arc, Mutex};
 
-use laravel::{foundation::ApplicationBuilder, testing::MakesHttpRequests};
+use laravel::{
+    Application, db, foundation::ApplicationBuilder, model::model, testing::MakesHttpRequests,
+};
+use laravel_datatables::{Column, DataTables};
 
 use super::*;
 
@@ -145,14 +148,109 @@ async fn demo_options_keep_display_data_and_sql_names_separate(app: Application)
         .assert_json_path("columns.0.title", "ID")
         .assert_json_path("columns.1.orderable", false)
         .assert_json_path("columns.1.render.0", "text")
-        .assert_json_path("pageLength", 25)
-        .assert_json_path("buttons.2.kind", "csv");
+        .assert_json_path("pageLength", 25);
 
     app.get("/")
         .await
         .assert_ok()
         .assert_see("<th scope=\"col\">ID</th>")
-        .assert_see("<code id=\"html-example\">{{ users_table }}</code>")
-        .assert_see("<code id=\"routes-example\">use laravel::")
-        .assert_see("/users/collection");
+        .assert_see("<code id=\"html-example\">{{ datatable_table }}</code>")
+        .assert_see("<a href=\"/buttons\">Buttons Service</a>");
+
+    app.get("/buttons")
+        .await
+        .assert_ok()
+        .assert_see("<h1>Buttons Service</h1>")
+        .assert_see("GET /buttons?action=csv")
+        .assert_see("Button::csv");
+}
+
+#[laravel::test(app = test_app)]
+async fn csv_exports_filtered_rows_beyond_the_current_page(
+    app: Application,
+) -> laravel::Result<()> {
+    db::query!("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+        .statement()
+        .await?;
+    db::query!("INSERT INTO users VALUES (1, 'Alpha, Beta'), (2, '=Alpha'), (3, 'Other')")
+        .statement()
+        .await?;
+
+    let statements = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&statements);
+    db::listen(move |query| {
+        recorded
+            .lock()
+            .unwrap()
+            .push(query.sql.to_ascii_lowercase());
+    });
+
+    let params = "?action=csv&draw=4&start=1&length=1&search%5Bvalue%5D=alpha&order%5B0%5D%5Bcolumn%5D=0&order%5B0%5D%5Bdir%5D=desc";
+    for source in ["data", "query", "collection"] {
+        statements.lock().unwrap().clear();
+        let response = app.get(format!("/users/{source}{params}")).await;
+        response
+            .assert_ok()
+            .assert_header("content-type", "text/csv; charset=utf-8")
+            .assert_header("content-disposition", "attachment; filename=\"export.csv\"")
+            .assert_header("cache-control", "private, no-store");
+        assert_eq!(
+            response.text(),
+            "\u{feff}\"ID\",\"Name\"\r\n\"2\",\"'=Alpha\"\r\n\"1\",\"Alpha, Beta\"\r\n",
+            "{source}"
+        );
+
+        let sql = statements.lock().unwrap();
+        assert_eq!(sql.len(), 1, "{source}: {sql:?}");
+        assert!(
+            !sql[0].contains("count(") && !sql[0].contains(" limit "),
+            "{sql:?}"
+        );
+        if source != "collection" {
+            assert!(
+                sql[0].contains(" like ") && sql[0].contains(" order by "),
+                "{sql:?}"
+            );
+        }
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = test_app)]
+async fn service_renders_view_json_and_csv_from_one_route(app: Application) -> laravel::Result<()> {
+    db::query!("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+        .statement()
+        .await?;
+    db::query!("INSERT INTO users VALUES (1, 'Ada'), (2, 'Grace')")
+        .statement()
+        .await?;
+
+    app.get("/buttons")
+        .await
+        .assert_ok()
+        .assert_see("<h1>Buttons Service</h1>")
+        .assert_see("id=\"datatable-options\"")
+        .assert_see("UsersDataTable::render(\"buttons\").await");
+
+    app.get("/buttons?draw=7&start=0&length=1&search%5Bvalue%5D=Grace&order%5B0%5D%5Bcolumn%5D=0&order%5B0%5D%5Bdir%5D=desc")
+        .await
+        .assert_ok()
+        .assert_json_path("draw", 7)
+        .assert_json_path("recordsTotal", 2)
+        .assert_json_path("recordsFiltered", 1)
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.name", "Grace");
+
+    app.get("/buttons?draw=8&order%5B0%5D%5Bcolumn%5D=1")
+        .await
+        .assert_status(400);
+
+    let csv = app.get("/buttons?action=csv").await;
+    csv.assert_ok()
+        .assert_header("content-type", "text/csv; charset=utf-8")
+        .assert_header("content-disposition", "attachment; filename=\"users.csv\"");
+    assert!(csv.text().contains("\"1\",\"Ada\""));
+    assert!(csv.text().contains("\"2\",\"Grace\""));
+    Ok(())
 }

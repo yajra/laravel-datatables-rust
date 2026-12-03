@@ -1,9 +1,14 @@
 //! DataTables JSON responses for Laravel Rust models, query builders, and collections.
 #![forbid(unsafe_code)]
 
+mod buttons;
 mod collection;
 mod database;
 pub mod html;
+mod service;
+mod table;
+pub use service::{DataTable, datatable_request};
+pub use table::{Table, TableSource};
 
 use std::collections::HashMap;
 
@@ -12,7 +17,7 @@ pub use database::{EloquentDataTable, QueryDataTable};
 pub use html::Column;
 use laravel::axum::{
     extract::{FromRequestParts, Query},
-    http::{StatusCode, request::Parts},
+    http::{StatusCode, Uri, request::Parts},
     response::{IntoResponse, Response},
 };
 use laravel::db::Builder;
@@ -25,6 +30,10 @@ pub struct DataTables {
     length: i64,
     search: String,
     order: Option<(usize, bool)>,
+    csv: bool,
+    draw_requested: bool,
+    parameters: HashMap<String, String>,
+    columns: Vec<Column>,
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for DataTables {
@@ -34,6 +43,28 @@ impl<S: Send + Sync> FromRequestParts<S> for DataTables {
         let Query(query) = Query::<HashMap<String, String>>::from_request_parts(parts, state)
             .await
             .map_err(IntoResponse::into_response)?;
+        Self::from_parameters(query)
+            .map_err(|message| (StatusCode::BAD_REQUEST, message).into_response())
+    }
+}
+
+impl DataTables {
+    /// Read the current HTTP request after `datatable_request` middleware captures it.
+    pub fn current() -> laravel::Result<Self> {
+        let uri = service::request_uri()?
+            .parse::<Uri>()
+            .map_err(|_| laravel::abort_with(400, "Invalid request URI"))?;
+        let Query(query) = Query::<HashMap<String, String>>::try_from_uri(&uri)
+            .map_err(|error| laravel::abort_with(400, error.to_string()))?;
+        Self::from_parameters(query).map_err(|message| laravel::abort_with(400, message))
+    }
+
+    /// Read a request parameter used by an application-defined table.
+    pub fn parameter(&self, name: &str) -> Option<&str> {
+        self.parameters.get(name).map(String::as_str)
+    }
+
+    fn from_parameters(query: HashMap<String, String>) -> Result<Self, &'static str> {
         let integer = |key: &str, default| {
             query
                 .get(key)
@@ -48,13 +79,13 @@ impl<S: Send + Sync> FromRequestParts<S> for DataTables {
         let order = query
             .get("order[0][column]")
             .map(|index| {
-                let index = index.parse::<usize>().map_err(|_| {
-                    (StatusCode::BAD_REQUEST, "Invalid column index").into_response()
-                })?;
                 let ascending = query
                     .get("order[0][dir]")
                     .is_some_and(|direction| direction.eq_ignore_ascii_case("asc"));
-                Ok((index, ascending))
+                index
+                    .parse::<usize>()
+                    .map(|index| (index, ascending))
+                    .map_err(|_| "Invalid column index")
             })
             .transpose()?;
 
@@ -64,6 +95,10 @@ impl<S: Send + Sync> FromRequestParts<S> for DataTables {
             length,
             search: query.get("search[value]").cloned().unwrap_or_default(),
             order,
+            csv: query.get("action").is_some_and(|action| action == "csv"),
+            draw_requested: query.contains_key("draw"),
+            parameters: query,
+            columns: Vec::new(),
         })
     }
 }
@@ -79,6 +114,10 @@ pub struct Page<T> {
 }
 
 impl DataTables {
+    fn expects_data(&self) -> bool {
+        self.draw_requested || self.csv
+    }
+
     /// Process a SQL query and decode its page into a caller-selected row type.
     pub fn query<M>(self, query: Builder<M>) -> QueryDataTable<M> {
         QueryDataTable::new(self, query)

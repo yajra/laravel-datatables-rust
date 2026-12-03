@@ -1,0 +1,42 @@
+{% extends "demo_layout" %}
+{% block title %}Buttons Service{% endblock %}
+{% block content %}
+        <nav class="demo-nav section-nav" aria-label="Demos">
+            <a href="/">Data sources</a>
+            <a href="/buttons" aria-current="page">Buttons Service</a>
+        </nav>
+        <h1>Buttons Service</h1>
+        <p>Search or sort the users, then choose <strong>Export CSV</strong> to download all matching rows.</p>
+        <p class="export-endpoint">Export endpoint <code>GET /buttons?action=csv</code></p>
+        <div class="table-panel">
+            <p id="table-status" role="status"></p>
+            {{ datatable_table }}
+        </div>
+        <div class="examples">
+            <figure>
+                <figcaption>Rust response</figcaption>
+                <pre class="example"><code id="service-example">UsersDataTable::render("buttons").await</code></pre>
+            </figure>
+            <figure>
+                <figcaption>Table source</figcaption>
+                <pre class="example"><code>Table::eloquent(query)</code></pre>
+            </figure>
+            <figure>
+                <figcaption>Toolbar configuration</figcaption>
+                <pre class="example"><code>.buttons([Button::reload(), Button::reset(), Button::csv(format!("{}.csv", self.filename()))])</code></pre>
+            </figure>
+        </div>
+{% endblock %}
+{% block scripts %}
+    <script type="application/json" id="datatable-options">{{ datatable_options | tojson }}</script>
+    <script type="module">
+        import { mountDataTable } from '/assets/datatables-rust.js';
+
+        try {
+            const options = JSON.parse(document.querySelector('#datatable-options').textContent);
+            mountDataTable(document.querySelector('#users'), options);
+        } catch (error) {
+            document.querySelector('#table-status').textContent = 'The table could not load. Refresh to try again.';
+        }
+    </script>
+{% endblock %}

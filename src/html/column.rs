@@ -8,7 +8,7 @@ use super::escape_html;
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Column {
-    data: &'static str,
+    pub(crate) data: &'static str,
     pub(crate) name: &'static str,
     #[serde(serialize_with = "serialize_text")]
     pub(crate) title: String,
@@ -18,9 +18,9 @@ pub struct Column {
     pub(crate) footer: Option<&'static str>,
     pub(crate) searchable: bool,
     pub(crate) orderable: bool,
-    exportable: bool,
+    pub(crate) exportable: bool,
     printable: bool,
-    visible: bool,
+    pub(crate) visible: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     class_name: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]

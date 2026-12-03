@@ -1,35 +1,45 @@
 use laravel::{
-    axum::Json,
+    axum::{
+        Json,
+        response::{IntoResponse, Response},
+    },
     db::{Builder, FromRow, col},
     model::Model,
 };
 use serde::Serialize;
 
-use crate::{Column, DataTables, Page, page_window, search_terms};
+use crate::{Column, DataTables, Page, buttons::CsvExport, page_window, search_terms};
 
 pub struct QueryDataTable<M> {
     request: DataTables,
     query: Builder<M>,
-    columns: Vec<Column>,
 }
 
 impl<M> QueryDataTable<M> {
     pub(crate) fn new(request: DataTables, query: Builder<M>) -> Self {
-        Self {
-            request,
-            query,
-            columns: Vec::new(),
-        }
+        Self { request, query }
     }
 
     pub fn columns(mut self, columns: impl IntoIterator<Item = Column>) -> Self {
-        self.columns = columns.into_iter().collect();
+        self.request.columns = columns.into_iter().collect();
         self
+    }
+
+    /// Return the requested JSON page or CSV attachment.
+    pub async fn respond<T: FromRow + Serialize>(self) -> laravel::Result<Response> {
+        if !self.request.csv {
+            return Ok(self.json::<T>().await?.into_response());
+        }
+
+        let service = CsvExport::new(&self.request.columns)?;
+        let (query, _) = filter_and_order(&self.request, self.query, &self.request.columns)?;
+        service.csv(query.into_query().select_as::<T>().await?)
     }
 
     /// Decode the requested page into a struct supplied by the caller.
     pub async fn json<T: FromRow + Serialize>(self) -> laravel::Result<Json<Page<T>>> {
-        let (query, total, filtered) = paginate(&self.request, self.query, &self.columns).await?;
+        let (query, total, filtered) =
+            paginate(&self.request, self.query, &self.request.columns).await?;
         let rows = query.into_query().select_as::<T>().await?;
         Ok(Json(self.request.page(total, filtered, rows)))
     }
@@ -38,28 +48,35 @@ impl<M> QueryDataTable<M> {
 pub struct EloquentDataTable<M> {
     request: DataTables,
     query: Builder<M>,
-    columns: Vec<Column>,
 }
 
 impl<M> EloquentDataTable<M> {
     pub(crate) fn new(request: DataTables, query: Builder<M>) -> Self {
-        Self {
-            request,
-            query,
-            columns: Vec::new(),
-        }
+        Self { request, query }
     }
 
     pub fn columns(mut self, columns: impl IntoIterator<Item = Column>) -> Self {
-        self.columns = columns.into_iter().collect();
+        self.request.columns = columns.into_iter().collect();
         self
     }
 }
 
 impl<M: Model + Serialize> EloquentDataTable<M> {
+    /// Return the requested JSON page or CSV attachment.
+    pub async fn respond(self) -> laravel::Result<Response> {
+        if !self.request.csv {
+            return Ok(self.json().await?.into_response());
+        }
+
+        let service = CsvExport::new(&self.request.columns)?;
+        let (query, _) = filter_and_order(&self.request, self.query, &self.request.columns)?;
+        service.csv(query.get().await?)
+    }
+
     /// Fetch the requested page as models, applying the builder's eager loading.
     pub async fn json(self) -> laravel::Result<Json<Page<M>>> {
-        let (query, total, filtered) = paginate(&self.request, self.query, &self.columns).await?;
+        let (query, total, filtered) =
+            paginate(&self.request, self.query, &self.request.columns).await?;
         let rows = query.get().await?;
         Ok(Json(self.request.page(total, filtered, rows)))
     }
@@ -67,11 +84,29 @@ impl<M: Model + Serialize> EloquentDataTable<M> {
 
 async fn paginate<M>(
     request: &DataTables,
-    mut query: Builder<M>,
+    query: Builder<M>,
     columns: &[Column],
 ) -> laravel::Result<(Builder<M>, usize, usize)> {
-    let order = request.ordered_column(columns, |column| column.orderable)?;
+    let (mut filtered_query, has_filter) = filter_and_order(request, query.clone(), columns)?;
     let total = query.count().await?;
+    let filtered = if has_filter {
+        filtered_query.count().await?
+    } else {
+        total
+    };
+    if let Some((offset, limit)) = page_window(request.start, request.length, filtered) {
+        filtered_query = filtered_query.offset(offset).limit(limit);
+    }
+
+    Ok((filtered_query, total.try_into()?, filtered.try_into()?))
+}
+
+fn filter_and_order<M>(
+    request: &DataTables,
+    mut query: Builder<M>,
+    columns: &[Column],
+) -> laravel::Result<(Builder<M>, bool)> {
+    let order = request.ordered_column(columns, |column| column.orderable)?;
     let mut filtered_query = false;
     for term in search_terms(&request.search) {
         let condition = columns
@@ -84,12 +119,6 @@ async fn paginate<M>(
             filtered_query = true;
         }
     }
-    let filtered = if filtered_query {
-        query.count().await?
-    } else {
-        total
-    };
-
     if let Some((column, ascending)) = order {
         let column = col(column.name);
         query = query.unordered().order_by(if ascending {
@@ -98,9 +127,5 @@ async fn paginate<M>(
             column.desc()
         });
     }
-    if let Some((offset, limit)) = page_window(request.start, request.length, filtered) {
-        query = query.offset(offset).limit(limit);
-    }
-
-    Ok((query, total.try_into()?, filtered.try_into()?))
+    Ok((query, filtered_query))
 }

@@ -2,10 +2,13 @@
 
 use std::{cmp::Ordering, fmt::Display};
 
-use laravel::axum::Json;
+use laravel::axum::{
+    Json,
+    response::{IntoResponse, Response},
+};
 use serde::Serialize;
 
-use crate::{DataTables, Page, page_window, search_terms};
+use crate::{Column, DataTables, Page, buttons::CsvExport, page_window, search_terms};
 
 type Compare<T> = dyn Fn(&T, &T) -> Ordering + Send + Sync;
 type SearchText<T> = dyn Fn(&T) -> String + Send + Sync;
@@ -16,6 +19,7 @@ pub struct CollectionColumn<T> {
     search_text: Box<SearchText<T>>,
     searchable: bool,
     orderable: bool,
+    definition: Option<Column>,
 }
 
 impl<T: 'static> CollectionColumn<T> {
@@ -25,7 +29,18 @@ impl<T: 'static> CollectionColumn<T> {
             search_text: Box::new(move |row| field(row).to_string().to_lowercase()),
             searchable: true,
             orderable: true,
+            definition: None,
         }
+    }
+
+    /// Reuse a client column definition with a typed collection field accessor.
+    pub fn from_column<V: Display + Ord + ?Sized + 'static>(
+        column: Column,
+        field: fn(&T) -> &V,
+    ) -> Self {
+        let mut accessor = Self::new(field);
+        accessor.set_definition(column);
+        accessor
     }
 
     pub const fn searchable(mut self, searchable: bool) -> Self {
@@ -36,6 +51,14 @@ impl<T: 'static> CollectionColumn<T> {
     pub const fn orderable(mut self, orderable: bool) -> Self {
         self.orderable = orderable;
         self
+    }
+}
+
+impl<T> CollectionColumn<T> {
+    fn set_definition(&mut self, column: Column) {
+        self.searchable = column.searchable;
+        self.orderable = column.orderable;
+        self.definition = Some(column);
     }
 }
 
@@ -56,10 +79,44 @@ impl<T: Serialize> CollectionDataTable<T> {
 
     pub fn columns(mut self, columns: impl IntoIterator<Item = CollectionColumn<T>>) -> Self {
         self.columns = columns.into_iter().collect();
+        for (accessor, definition) in self.columns.iter_mut().zip(&self.request.columns) {
+            if accessor.definition.is_none() {
+                accessor.set_definition(definition.clone());
+            }
+        }
         self
     }
 
     pub fn json(self) -> laravel::Result<Json<Page<T>>> {
+        let (request, total, mut rows) = self.filter_and_order()?;
+        let filtered = rows.len();
+        if let Some((offset, limit)) = page_window(request.start, request.length, filtered as u64) {
+            let offset = usize::try_from(offset).unwrap_or(usize::MAX);
+            let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+            rows = rows.into_iter().skip(offset).take(limit).collect();
+        }
+        Ok(Json(request.page(total, filtered, rows)))
+    }
+
+    /// Return the requested JSON page or CSV attachment.
+    ///
+    /// For CSV, use collection columns backed by a shared HTML definition.
+    pub fn respond(self) -> laravel::Result<Response> {
+        if !self.request.csv {
+            return Ok(self.json()?.into_response());
+        }
+
+        let definitions: Vec<_> = self
+            .columns
+            .iter()
+            .filter_map(|column| column.definition.clone())
+            .collect();
+        let service = CsvExport::new(&definitions)?;
+        let (_, _, rows) = self.filter_and_order()?;
+        service.csv(rows)
+    }
+
+    fn filter_and_order(self) -> laravel::Result<(DataTables, usize, Vec<T>)> {
         let Self {
             request,
             mut rows,
@@ -90,13 +147,7 @@ impl<T: Serialize> CollectionDataTable<T> {
             });
         }
 
-        let filtered = rows.len();
-        if let Some((offset, limit)) = page_window(request.start, request.length, filtered as u64) {
-            let offset = usize::try_from(offset).unwrap_or(usize::MAX);
-            let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-            rows = rows.into_iter().skip(offset).take(limit).collect();
-        }
-        Ok(Json(request.page(total, filtered, rows)))
+        Ok((request, total, rows))
     }
 }
 
@@ -135,6 +186,10 @@ mod tests {
             length: 1,
             search: "3 HAT".into(),
             order: Some((1, true)),
+            csv: false,
+            draw_requested: false,
+            parameters: Default::default(),
+            columns: Vec::new(),
         };
         let Json(page) = request
             .collection(products())
@@ -158,6 +213,10 @@ mod tests {
             length: 1,
             search: "red".into(),
             order: Some((1, false)),
+            csv: false,
+            draw_requested: false,
+            parameters: Default::default(),
+            columns: Vec::new(),
         };
         let Json(page) = request
             .collection(products())

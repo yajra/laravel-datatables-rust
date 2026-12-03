@@ -2,6 +2,7 @@ use serde::Serialize;
 
 /// A toolbar action for tables mounted with the supplied browser module.
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Button {
     kind: ButtonKind,
     text: &'static str,
