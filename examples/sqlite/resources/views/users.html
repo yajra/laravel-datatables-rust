@@ -37,8 +37,15 @@
             border-bottom-color: light-dark(#3157b6, #a1b8ff);
             color: light-dark(#25489d, #c3d2ff);
         }
-        .example {
+        .examples {
+            display: grid;
+            gap: .75rem;
             margin: .75rem 0 1.25rem;
+        }
+        .examples figure { min-width: 0; margin: 0; }
+        .examples figcaption { margin-bottom: .35rem; font-size: .875rem; font-weight: 600; }
+        .example {
+            margin: 0;
             padding: .7rem .85rem;
             overflow-x: auto;
             border-radius: .4rem;
@@ -50,6 +57,24 @@
             border-radius: .9rem;
             background: light-dark(#fff, #192333);
         }
+        .dt-rust-buttons {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: .5rem;
+        }
+        .dt-rust-buttons button {
+            padding: .45rem .75rem;
+            border: 1px solid light-dark(#b6c7e2, #576b8a);
+            border-radius: .4rem;
+            background: light-dark(#edf3ff, #263957);
+            color: light-dark(#244570, #e7edf8);
+            font: inherit;
+            cursor: pointer;
+        }
+        .dt-rust-buttons button:disabled { opacity: .65; cursor: progress; }
+        .dt-rust-buttons button:hover:enabled { background: light-dark(#dbe8ff, #344b73); }
+        #table-status:empty { display: none; }
         table { width: 100%; }
         #users th:first-child { width: 20%; }
         :focus-visible { outline: 2px solid #527cf9; outline-offset: 3px; }
@@ -65,34 +90,41 @@
             <a href="/?source=collection" data-source="collection">Collection</a>
         </nav>
         <p id="source-description"></p>
-        <pre class="example"><code id="source-example"></code></pre>
+        <div class="examples">
+            <figure>
+                <figcaption>Rust</figcaption>
+                <pre class="example"><code id="source-example"></code></pre>
+            </figure>
+            <figure>
+                <figcaption>HTML template · MiniJinja</figcaption>
+                <pre class="example"><code id="html-example">{% raw %}{{ users_table }}{% endraw %}</code></pre>
+            </figure>
+        </div>
         <div class="table-panel">
-            <table id="users" class="display striped" aria-label="Users">
-                <thead>
-                    <tr>
-                        <th scope="col">ID</th>
-                        <th scope="col">Name</th>
-                    </tr>
-                </thead>
-                <tbody></tbody>
-            </table>
+            <p id="table-status" role="status"></p>
+            {{ users_table }}
+        </div>
+        <div class="examples">
+            <figure>
+                <figcaption>Rust routes</figcaption>
+                <pre class="example"><code id="routes-example">{{ routes_example }}</code></pre>
+            </figure>
         </div>
     </main>
     <script src="https://cdn.datatables.net/3.1.6/js/dataTables.js"></script>
-    <script>
+    <script type="module">
+        import { mountDataTable } from '/assets/datatables-rust.js';
+
         const demos = new Map([
             ['eloquent', {
-                endpoint: '/users/data',
                 description: 'SQLite searches, sorts, and pages the rows. Laravel Rust loads the resulting page as User models.',
                 example: 'datatables.eloquent(User::query()).columns(user_columns()).json().await'
             }],
             ['query', {
-                endpoint: '/users/query',
                 description: 'The query builder leaves searching, sorting, and paging to SQLite and returns the requested display rows.',
                 example: 'datatables.query(db::table("users")).columns(user_columns()).json::<User>().await'
             }],
             ['collection', {
-                endpoint: '/users/collection',
                 description: 'The demo loads the users into memory and passes the rows to the collection engine.',
                 example: 'datatables.collection(rows).columns(collection_columns).json()'
             }]
@@ -104,20 +136,13 @@
         document.querySelector('#source-description').textContent = demo.description;
         document.querySelector('#source-example').textContent = demo.example;
 
-        new DataTable('#users', {
-            ajax: demo.endpoint,
-            processing: true,
-            serverSide: true,
-            columns: [
-                { data: 'id' },
-                { data: 'name', orderable: false, render: DataTable.render.text() }
-            ],
-            order: [[0, 'asc']],
-            orderMulti: false,
-            pageLength: 25,
-            lengthMenu: [10, 25, 50, 100],
-            pagingType: 'simple_numbers'
-        });
+        try {
+            const response = await fetch('/users/options?' + new URLSearchParams({ source }));
+            if (!response.ok) throw new Error('Options unavailable');
+            mountDataTable(document.querySelector('#users'), await response.json());
+        } catch (error) {
+            document.querySelector('#table-status').textContent = 'The table could not load. Refresh to try again.';
+        }
     </script>
 </body>
 </html>

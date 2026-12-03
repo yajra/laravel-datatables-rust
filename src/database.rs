@@ -5,34 +5,7 @@ use laravel::{
 };
 use serde::Serialize;
 
-use crate::{DataTables, Page, page_window, search_terms};
-
-/// A server-selected SQL column in the same position as its client-side column.
-pub struct Column {
-    name: &'static str,
-    searchable: bool,
-    orderable: bool,
-}
-
-impl Column {
-    pub const fn new(name: &'static str) -> Self {
-        Self {
-            name,
-            searchable: true,
-            orderable: true,
-        }
-    }
-
-    pub const fn searchable(mut self, searchable: bool) -> Self {
-        self.searchable = searchable;
-        self
-    }
-
-    pub const fn orderable(mut self, orderable: bool) -> Self {
-        self.orderable = orderable;
-        self
-    }
-}
+use crate::{Column, DataTables, Page, page_window, search_terms};
 
 pub struct QueryDataTable<M> {
     request: DataTables,

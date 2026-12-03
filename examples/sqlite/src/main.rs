@@ -1,13 +1,23 @@
-use std::process::ExitCode;
+use std::{collections::HashMap, process::ExitCode};
 
 use laravel::{
-    axum::{Json, response::Html},
+    axum::{
+        Json,
+        extract::Query,
+        http::header,
+        response::{IntoResponse, Response},
+    },
     db,
-    foundation::ApplicationBuilder,
     model::model,
     prelude::*,
+    view::{Html, View, view},
 };
-use laravel_datatables::{CollectionColumn, Column, DataTables, Page};
+mod routes;
+
+use laravel_datatables::{
+    CollectionColumn, Column, DataTables, Page,
+    html::{Button, Direction, HtmlBuilder, SCRIPT},
+};
 
 #[model]
 pub struct User {
@@ -16,11 +26,54 @@ pub struct User {
 }
 
 fn user_columns() -> [Column; 2] {
-    [Column::new("id"), Column::new("name").orderable(false)]
+    [
+        Column::new("id").name("users.id").title("ID"),
+        Column::new("name")
+            .name("users.name")
+            .orderable(false)
+            .render_text(),
+    ]
 }
 
-async fn index() -> Html<&'static str> {
-    Html(include_str!("../users.html"))
+fn demo_table(source: Option<&str>) -> HtmlBuilder {
+    let endpoint = match source {
+        Some("query") => "/users/query",
+        Some("collection") => "/users/collection",
+        _ => "/users/data",
+    };
+
+    HtmlBuilder::new("users")
+        .label("Users")
+        .class("display striped")
+        .ajax(endpoint)
+        .columns(user_columns())
+        .order_by(0, Direction::Asc)
+        .page_length(25)
+        .paging_type("simple_numbers")
+        .buttons([Button::reload(), Button::reset(), Button::csv("users.csv")])
+}
+
+async fn index() -> View {
+    view(
+        "users",
+        data! { routes_example => include_str!("routes.rs").trim_end() },
+    )
+    .with_html("users_table", Html::raw(demo_table(None).table()))
+}
+
+async fn options(Query(query): Query<HashMap<String, String>>) -> Json<HtmlBuilder> {
+    Json(demo_table(query.get("source").map(String::as_str)))
+}
+
+async fn html_script() -> Response {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        SCRIPT,
+    )
+        .into_response()
 }
 
 async fn users(datatables: DataTables) -> laravel::Result<Json<Page<User>>> {
@@ -50,19 +103,8 @@ async fn users_collection(datatables: DataTables) -> laravel::Result<Json<Page<U
         .json()
 }
 
-fn configure() -> ApplicationBuilder {
-    Application::configure().with_routing(|routing, _| {
-        routing.api_prefix("").api(|routes| {
-            routes.get("/", index);
-            routes.get("/users/data", users);
-            routes.get("/users/query", users_query);
-            routes.get("/users/collection", users_collection);
-        });
-    })
-}
-
 fn main() -> ExitCode {
-    configure().run()
+    routes::configure().run()
 }
 
 #[cfg(test)]

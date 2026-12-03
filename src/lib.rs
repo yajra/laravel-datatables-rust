@@ -3,11 +3,13 @@
 
 mod collection;
 mod database;
+pub mod html;
 
 use std::collections::HashMap;
 
 pub use collection::{CollectionColumn, CollectionDataTable};
-pub use database::{Column, EloquentDataTable, QueryDataTable};
+pub use database::{EloquentDataTable, QueryDataTable};
+pub use html::Column;
 use laravel::axum::{
     extract::{FromRequestParts, Query},
     http::{StatusCode, request::Parts},

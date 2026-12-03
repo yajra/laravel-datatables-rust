@@ -1,11 +1,11 @@
 use std::sync::{Arc, Mutex};
 
-use laravel::testing::MakesHttpRequests;
+use laravel::{foundation::ApplicationBuilder, testing::MakesHttpRequests};
 
 use super::*;
 
 fn test_app() -> Application {
-    sqlite_test_app(configure())
+    sqlite_test_app(routes::configure())
 }
 
 fn sqlite_test_app(builder: ApplicationBuilder) -> Application {
@@ -132,4 +132,27 @@ async fn database_paths_accept_other_models_and_columns(app: Application) -> lar
     }
 
     Ok(())
+}
+
+#[laravel::test(app = test_app)]
+async fn demo_options_keep_display_data_and_sql_names_separate(app: Application) {
+    app.get("/users/options?source=query")
+        .await
+        .assert_ok()
+        .assert_json_path("ajax", "/users/query")
+        .assert_json_path("columns.0.data", "id")
+        .assert_json_path("columns.0.name", "users.id")
+        .assert_json_path("columns.0.title", "ID")
+        .assert_json_path("columns.1.orderable", false)
+        .assert_json_path("columns.1.render.0", "text")
+        .assert_json_path("pageLength", 25)
+        .assert_json_path("buttons.2.kind", "csv");
+
+    app.get("/")
+        .await
+        .assert_ok()
+        .assert_see("<th scope=\"col\">ID</th>")
+        .assert_see("<code id=\"html-example\">{{ users_table }}</code>")
+        .assert_see("<code id=\"routes-example\">use laravel::")
+        .assert_see("/users/collection");
 }

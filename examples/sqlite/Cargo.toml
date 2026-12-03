@@ -5,5 +5,5 @@ edition = "2024"
 publish = false
 
 [dependencies]
-laravel = { workspace = true, features = ["database-sqlite"] }
+laravel = { workspace = true, features = ["database-sqlite", "minijinja"] }
 laravel-datatables = { path = "../.." }
