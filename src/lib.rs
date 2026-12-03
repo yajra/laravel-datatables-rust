@@ -10,7 +10,7 @@ mod table;
 pub use service::{DataTable, datatable_request};
 pub use table::{Table, TableSource};
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub use collection::{CollectionColumn, CollectionDataTable};
 pub use database::{EloquentDataTable, QueryDataTable};
@@ -133,6 +133,28 @@ impl DataTables {
         CollectionDataTable::new(self, rows)
     }
 
+    fn client_columns(&self) -> BTreeMap<usize, ClientColumn<'_>> {
+        self.parameters
+            .keys()
+            .filter_map(|key| {
+                let index = key.strip_prefix("columns[")?.strip_suffix("][data]")?;
+                let index = index.parse::<usize>().ok()?;
+                let parameter = |field| self.parameter(&format!("columns[{index}][{field}]"));
+                let name = parameter("name")
+                    .filter(|name| !name.is_empty())
+                    .or_else(|| parameter("data"))?;
+                Some((
+                    index,
+                    ClientColumn {
+                        name,
+                        searchable: parameter("searchable") == Some("true"),
+                        orderable: parameter("orderable") == Some("true"),
+                    },
+                ))
+            })
+            .collect()
+    }
+
     fn ordered_column<'a, T>(
         &self,
         columns: &'a [T],
@@ -159,6 +181,12 @@ impl DataTables {
             data,
         }
     }
+}
+
+struct ClientColumn<'a> {
+    name: &'a str,
+    searchable: bool,
+    orderable: bool,
 }
 
 fn search_terms(search: &str) -> impl Iterator<Item = &str> {

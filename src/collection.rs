@@ -122,8 +122,12 @@ impl<T: Serialize> CollectionDataTable<T> {
             mut rows,
             columns,
         } = self;
-        let order = request.ordered_column(&columns, |column| column.orderable)?;
         let total = rows.len();
+        if columns.is_empty() {
+            let rows = filter_client_columns(&request, rows)?;
+            return Ok((request, total, rows));
+        }
+        let order = request.ordered_column(&columns, |column| column.orderable)?;
         let terms: Vec<_> = search_terms(&request.search)
             .map(str::to_lowercase)
             .collect();
@@ -149,6 +153,109 @@ impl<T: Serialize> CollectionDataTable<T> {
 
         Ok((request, total, rows))
     }
+}
+
+fn filter_client_columns<T: Serialize>(
+    request: &DataTables,
+    rows: Vec<T>,
+) -> laravel::Result<Vec<T>> {
+    let columns = request.client_columns();
+    let order = request
+        .order
+        .map(|(index, ascending)| {
+            let column = columns
+                .get(&index)
+                .filter(|column| column.orderable)
+                .ok_or_else(|| laravel::abort_with(400, "The requested column is not orderable"))?;
+            Ok::<_, laravel::Error>((crate::buttons::data_path(column.name), ascending))
+        })
+        .transpose()?;
+    let terms: Vec<_> = search_terms(&request.search)
+        .map(str::to_lowercase)
+        .collect();
+    let searchable: Vec<_> = columns
+        .values()
+        .filter(|column| column.searchable)
+        .map(|column| crate::buttons::data_path(column.name))
+        .collect();
+    if order.is_none() && (terms.is_empty() || searchable.is_empty()) {
+        return Ok(rows);
+    }
+
+    let mut matched = Vec::new();
+    for row in rows {
+        let mut data = laravel::view::ViewData::new();
+        data.insert("row", &row);
+        let value = data
+            .get("row")
+            .ok_or_else(|| laravel::abort_with(500, "Could not serialize a collection row"))?;
+        let field = |path: &[String]| {
+            path.iter()
+                .try_fold(value, |value, part| {
+                    if value.is_array() {
+                        part.parse::<usize>()
+                            .ok()
+                            .and_then(|index| value.get(index))
+                    } else {
+                        value.get(part)
+                    }
+                })
+                .filter(|value| !value.is_null())
+        };
+        let values: Vec<_> = searchable
+            .iter()
+            .filter_map(|path| field(path))
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string())
+                    .to_lowercase()
+            })
+            .collect();
+        if !searchable.is_empty()
+            && !terms
+                .iter()
+                .all(|term| values.iter().any(|value| value.contains(term)))
+        {
+            continue;
+        }
+        let key = order
+            .as_ref()
+            .and_then(|(path, _)| field(path))
+            .map(|value| {
+                (
+                    value
+                        .as_i64()
+                        .map(i128::from)
+                        .or_else(|| value.as_u64().map(i128::from)),
+                    value.as_f64(),
+                    value
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| value.to_string()),
+                )
+            });
+        matched.push((key, row));
+    }
+    if let Some((_, ascending)) = order {
+        matched.sort_by(|(left, _), (right, _)| {
+            let comparison = match (left, right) {
+                (Some((Some(left), _, _)), Some((Some(right), _, _))) => left.cmp(right),
+                (Some((_, Some(left), _)), Some((_, Some(right), _))) => left.total_cmp(right),
+                (Some((_, Some(_), _)), Some((_, None, _))) => Ordering::Less,
+                (Some((_, None, _)), Some((_, Some(_), _))) => Ordering::Greater,
+                (Some((_, _, left)), Some((_, _, right))) => left.cmp(right),
+                _ => left.is_some().cmp(&right.is_some()),
+            };
+            if ascending {
+                comparison
+            } else {
+                comparison.reverse()
+            }
+        });
+    }
+    Ok(matched.into_iter().map(|(_, row)| row).collect())
 }
 
 #[cfg(test)]

@@ -21,10 +21,7 @@ impl DataTable for UsersDataTable {
             .ajax("/buttons")
             .columns([
                 Column::new("id").name("users.id").title("ID"),
-                Column::new("name")
-                    .name("users.name")
-                    .orderable(false)
-                    .render_text(),
+                Column::new("name").name("users.name").render_text(),
             ])
             .order_by(0, Direction::Asc)
             .page_length(25)

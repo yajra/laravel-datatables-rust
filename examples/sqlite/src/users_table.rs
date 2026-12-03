@@ -1,6 +1,6 @@
-use laravel::{axum::response::Response, db, model::model};
+use laravel::{axum::Json, db, model::model};
 use laravel_datatables::{
-    CollectionColumn, Column, DataTables,
+    Column, DataTables, Page,
     html::{Direction, HtmlBuilder},
 };
 
@@ -22,49 +22,24 @@ fn table(endpoint: impl Into<String>) -> HtmlBuilder {
         .class("display striped")
         .ajax(endpoint)
         .columns([
-            Column::new("id").name("users.id").title("ID"),
-            Column::new("name")
-                .name("users.name")
-                .orderable(false)
-                .render_text(),
+            Column::new("id").title("ID"),
+            Column::new("name").render_text(),
         ])
         .order_by(0, Direction::Asc)
         .page_length(25)
         .paging_type("simple_numbers")
 }
 
-pub(super) async fn users(datatables: DataTables) -> laravel::Result<Response> {
-    datatables
-        .eloquent(query())
-        .columns([
-            Column::new("id").name("users.id").title("ID"),
-            Column::new("name").name("users.name").orderable(false),
-        ])
-        .respond()
-        .await
+pub(super) async fn users(datatables: DataTables) -> laravel::Result<Json<Page<User>>> {
+    datatables.eloquent(query()).json().await
 }
 
-pub(super) async fn users_query(datatables: DataTables) -> laravel::Result<Response> {
-    datatables
-        .query(db::table("users"))
-        .columns([
-            Column::new("id").name("users.id").title("ID"),
-            Column::new("name").name("users.name").orderable(false),
-        ])
-        .respond::<User>()
-        .await
+pub(super) async fn users_query(datatables: DataTables) -> laravel::Result<Json<Page<User>>> {
+    datatables.query(db::table("users")).json::<User>().await
 }
 
-pub(super) async fn users_collection(datatables: DataTables) -> laravel::Result<Response> {
-    datatables
-        .collection(query().get().await?)
-        .columns([
-            CollectionColumn::from_column(Column::new("id").title("ID"), |user: &User| &user.id),
-            CollectionColumn::from_column(Column::new("name").orderable(false), |user: &User| {
-                &user.name
-            }),
-        ])
-        .respond()
+pub(super) async fn users_collection(datatables: DataTables) -> laravel::Result<Json<Page<User>>> {
+    datatables.collection(query().get().await?).json()
 }
 
 pub(super) fn source_name(source: Option<&str>) -> &'static str {

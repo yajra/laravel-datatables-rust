@@ -72,6 +72,10 @@ async fn products(datatables: DataTables) -> laravel::Result<laravel::axum::resp
 
 The export uses visible, exportable columns, selects values from the serialized row by `Column::data`, and uses column titles as headers. Dotted field paths and array indices are supported. SQL exports run without page bounds or count queries. CSV is buffered in memory. Native Excel, PDF, and print are outside this implementation.
 
+### Resolve columns from the browser
+
+For JSON endpoints, DataTables sends the JavaScript column definitions with each request. Search and ordering use the column's `name` when set and fall back to `data`. SQL sources accept column identifiers such as `users.name`. Collection sources resolve paths against the serialized row. Pass explicit server-side columns when you need to restrict available fields or define custom behavior. A table service uses the columns from its `html()` method.
+
 ### Render from a table service
 
 Put the query, column definitions, and HTML builder on a type implementing `DataTable`. Its `html()` builds the table and defines the columns for display, search, ordering, and export. `table()` selects both the query and engine, for example `Table::eloquent(User::query())`. The CSV button supplies the download filename. Attach the package's `datatable_request` middleware to the route. The handler calls `UsersDataTable::render("buttons").await`, and the package resolves the request and passes the `html()` columns to the engine. If loading the source requires awaiting a result, return `Table::deferred(async { ... })` from `table()`. A page visit renders the named view. A request containing a DataTables `draw` or `action=csv` runs the service's data response on the same route.

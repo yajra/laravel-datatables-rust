@@ -106,13 +106,42 @@ fn filter_and_order<M>(
     mut query: Builder<M>,
     columns: &[Column],
 ) -> laravel::Result<(Builder<M>, bool)> {
-    let order = request.ordered_column(columns, |column| column.orderable)?;
+    let client_columns = if columns.is_empty() {
+        request.client_columns()
+    } else {
+        Default::default()
+    };
+    let mut searchable: Vec<_> = columns
+        .iter()
+        .filter(|column| column.searchable)
+        .map(|column| column.name)
+        .collect();
+    let order = if columns.is_empty() {
+        for column in client_columns.values().filter(|column| column.searchable) {
+            searchable.push(sql_identifier(column.name)?);
+        }
+        request
+            .order
+            .map(|(index, ascending)| {
+                let column = client_columns
+                    .get(&index)
+                    .filter(|column| column.orderable)
+                    .ok_or_else(|| {
+                        laravel::abort_with(400, "The requested column is not orderable")
+                    })?;
+                Ok::<_, laravel::Error>((sql_identifier(column.name)?, ascending))
+            })
+            .transpose()?
+    } else {
+        request
+            .ordered_column(columns, |column| column.orderable)?
+            .map(|(column, ascending)| (column.name, ascending))
+    };
     let mut filtered_query = false;
     for term in search_terms(&request.search) {
-        let condition = columns
+        let condition = searchable
             .iter()
-            .filter(|column| column.searchable)
-            .map(|column| col(column.name).contains(term))
+            .map(|name| col(name).contains(term))
             .reduce(|left, right| left | right);
         if let Some(condition) = condition {
             query = query.filter(condition);
@@ -120,7 +149,7 @@ fn filter_and_order<M>(
         }
     }
     if let Some((column, ascending)) = order {
-        let column = col(column.name);
+        let column = col(column);
         query = query.unordered().order_by(if ascending {
             column.asc()
         } else {
@@ -128,4 +157,18 @@ fn filter_and_order<M>(
         });
     }
     Ok((query, filtered_query))
+}
+
+fn sql_identifier(name: &str) -> laravel::Result<&str> {
+    if name.split('.').all(|part| {
+        let mut chars = part.chars();
+        chars
+            .next()
+            .is_some_and(|character| character.is_alphabetic() || character == '_')
+            && chars.all(|character| character.is_alphanumeric() || character == '_')
+    }) {
+        Ok(name)
+    } else {
+        Err(laravel::abort_with(400, "Invalid column name"))
+    }
 }

@@ -39,6 +39,8 @@ async fn database_sources_count_filter_and_page_in_sql(app: Application) -> lara
     });
 
     let params = "?draw=4&start=1&length=1&search%5Bvalue%5D=alpha&order%5B0%5D%5Bcolumn%5D=0&order%5B0%5D%5Bdir%5D=desc";
+    let columns = "&columns%5B0%5D%5Bdata%5D=display_id&columns%5B0%5D%5Bname%5D=id&columns%5B0%5D%5Borderable%5D=true&columns%5B1%5D%5Bdata%5D=name&columns%5B1%5D%5Bsearchable%5D=true";
+    let params = format!("{params}{columns}");
     for endpoint in ["/users/data", "/users/query"] {
         statements.lock().unwrap().clear();
         app.get(format!("{endpoint}{params}"))
@@ -75,9 +77,15 @@ async fn database_sources_count_filter_and_page_in_sql(app: Application) -> lara
         .assert_json_path("recordsFiltered", 2)
         .assert_json_count_at("data", 1)
         .assert_json_path("data.0.id", 1);
-    let sql = statements.lock().unwrap();
-    assert_eq!(sql.len(), 1, "{sql:?}");
-    assert!(!sql[0].contains(" limit "), "{sql:?}");
+    {
+        let sql = statements.lock().unwrap();
+        assert_eq!(sql.len(), 1, "{sql:?}");
+        assert!(!sql[0].contains(" limit "), "{sql:?}");
+    }
+
+    app.get("/users/data?columns%5B0%5D%5Bdata%5D=id%28%29&columns%5B0%5D%5Borderable%5D=true&order%5B0%5D%5Bcolumn%5D=0")
+        .await
+        .assert_status(400);
 
     Ok(())
 }
@@ -138,15 +146,18 @@ async fn database_paths_accept_other_models_and_columns(app: Application) -> lar
 }
 
 #[laravel::test(app = test_app)]
-async fn demo_options_keep_display_data_and_sql_names_separate(app: Application) {
+async fn demo_options_include_client_column_definitions(app: Application) {
     app.get("/users/options?source=query")
         .await
         .assert_ok()
         .assert_json_path("ajax", "/users/query")
         .assert_json_path("columns.0.data", "id")
-        .assert_json_path("columns.0.name", "users.id")
+        .assert_json_path("columns.0.name", "id")
         .assert_json_path("columns.0.title", "ID")
-        .assert_json_path("columns.1.orderable", false)
+        .assert_json_path("columns.0.searchable", true)
+        .assert_json_path("columns.0.orderable", true)
+        .assert_json_path("columns.1.searchable", true)
+        .assert_json_path("columns.1.orderable", true)
         .assert_json_path("columns.1.render.0", "text")
         .assert_json_path("pageLength", 25);
 
@@ -186,33 +197,27 @@ async fn csv_exports_filtered_rows_beyond_the_current_page(
     });
 
     let params = "?action=csv&draw=4&start=1&length=1&search%5Bvalue%5D=alpha&order%5B0%5D%5Bcolumn%5D=0&order%5B0%5D%5Bdir%5D=desc";
-    for source in ["data", "query", "collection"] {
-        statements.lock().unwrap().clear();
-        let response = app.get(format!("/users/{source}{params}")).await;
-        response
-            .assert_ok()
-            .assert_header("content-type", "text/csv; charset=utf-8")
-            .assert_header("content-disposition", "attachment; filename=\"export.csv\"")
-            .assert_header("cache-control", "private, no-store");
-        assert_eq!(
-            response.text(),
-            "\u{feff}\"ID\",\"Name\"\r\n\"2\",\"'=Alpha\"\r\n\"1\",\"Alpha, Beta\"\r\n",
-            "{source}"
-        );
+    let response = app.get(format!("/buttons{params}")).await;
+    response
+        .assert_ok()
+        .assert_header("content-type", "text/csv; charset=utf-8")
+        .assert_header("content-disposition", "attachment; filename=\"users.csv\"")
+        .assert_header("cache-control", "private, no-store");
+    assert_eq!(
+        response.text(),
+        "\u{feff}\"ID\",\"Name\"\r\n\"2\",\"'=Alpha\"\r\n\"1\",\"Alpha, Beta\"\r\n"
+    );
 
-        let sql = statements.lock().unwrap();
-        assert_eq!(sql.len(), 1, "{source}: {sql:?}");
-        assert!(
-            !sql[0].contains("count(") && !sql[0].contains(" limit "),
-            "{sql:?}"
-        );
-        if source != "collection" {
-            assert!(
-                sql[0].contains(" like ") && sql[0].contains(" order by "),
-                "{sql:?}"
-            );
-        }
-    }
+    let sql = statements.lock().unwrap();
+    assert_eq!(sql.len(), 1, "{sql:?}");
+    assert!(
+        !sql[0].contains("count(") && !sql[0].contains(" limit "),
+        "{sql:?}"
+    );
+    assert!(
+        sql[0].contains(" like ") && sql[0].contains(" order by "),
+        "{sql:?}"
+    );
 
     Ok(())
 }
@@ -242,9 +247,10 @@ async fn service_renders_view_json_and_csv_from_one_route(app: Application) -> l
         .assert_json_count_at("data", 1)
         .assert_json_path("data.0.name", "Grace");
 
-    app.get("/buttons?draw=8&order%5B0%5D%5Bcolumn%5D=1")
+    app.get("/buttons?draw=8&order%5B0%5D%5Bcolumn%5D=1&order%5B0%5D%5Bdir%5D=desc")
         .await
-        .assert_status(400);
+        .assert_ok()
+        .assert_json_path("data.0.name", "Grace");
 
     let csv = app.get("/buttons?action=csv").await;
     csv.assert_ok()

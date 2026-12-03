@@ -91,7 +91,7 @@ impl<'a> CsvExport<'a> {
 }
 
 // DataTables uses dots for nested fields and `\\.` for a literal dot in a key.
-fn data_path(data: &str) -> Vec<String> {
+pub(crate) fn data_path(data: &str) -> Vec<String> {
     let mut path = Vec::new();
     let mut part = String::new();
     let mut chars = data.chars().peekable();

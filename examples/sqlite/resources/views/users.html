@@ -19,6 +19,15 @@
                 <pre class="example"><code id="source-example"></code></pre>
             </figure>
             <figure>
+                <figcaption>Rust view handler</figcaption>
+                <pre class="example"><code>async fn index() -&gt; View {
+    view("users", ()).with_html(
+        "datatable_table",
+        Html::raw(users_table::demo_html(None).table()),
+    )
+}</code></pre>
+            </figure>
+            <figure>
                 <figcaption>HTML template · MiniJinja</figcaption>
                 <pre class="example"><code id="html-example">{% raw %}{{ datatable_table }}{% endraw %}</code></pre>
             </figure>
@@ -35,15 +44,15 @@
         const demos = new Map([
             ['eloquent', {
                 description: 'SQLite searches, sorts, and pages the rows. Laravel Rust loads the resulting page as User models.',
-                example: ["datatables", "    .eloquent(User::query())", "    .columns([", "        Column::new(\"id\").name(\"users.id\").title(\"ID\"),", "        Column::new(\"name\").name(\"users.name\").orderable(false),", "    ])", "    .respond()", "    .await"].join('\n')
+                example: ["datatables", "    .eloquent(User::query())", "    .json()", "    .await"].join('\n')
             }],
             ['query', {
                 description: 'The query builder leaves searching, sorting, and paging to SQLite and returns the requested display rows.',
-                example: ["datatables", "    .query(db::table(\"users\"))", "    .columns([", "        Column::new(\"id\").name(\"users.id\").title(\"ID\"),", "        Column::new(\"name\").name(\"users.name\").orderable(false),", "    ])", "    .respond::<User>()", "    .await"].join('\n')
+                example: ["datatables", "    .query(db::table(\"users\"))", "    .json::<User>()", "    .await"].join('\n')
             }],
             ['collection', {
                 description: 'The demo loads the users into memory and passes the rows to the collection engine.',
-                example: ["datatables", "    .collection(rows)", "    .columns([", "        CollectionColumn::from_column(Column::new(\"id\").title(\"ID\"), |user: &User| &user.id),", "        CollectionColumn::from_column(", "            Column::new(\"name\").orderable(false),", "            |user: &User| &user.name,", "        ),", "    ])", "    .respond()"].join('\n')
+                example: ["datatables", "    .collection(rows)", "    .json()"].join('\n')
             }]
         ]);
         const requested = new URLSearchParams(location.search).get('source');
