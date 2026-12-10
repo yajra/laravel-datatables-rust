@@ -1,7 +1,10 @@
 use std::sync::{Arc, Mutex};
 
 use laravel::{
-    Application, db, foundation::ApplicationBuilder, model::model, testing::MakesHttpRequests,
+    Application, db,
+    foundation::ApplicationBuilder,
+    model::model,
+    testing::{MakesHttpRequests, prelude::json},
 };
 use laravel_datatables::{Column, DataTables};
 
@@ -269,10 +272,159 @@ fn editor_test_app() -> Application {
 }
 
 #[laravel::test(app = editor_test_app)]
+async fn editor_count_action_accepts_a_form_or_json_without_rows(
+    app: Application,
+) -> laravel::Result<()> {
+    db::query!("CREATE TABLE editor_users (id INTEGER PRIMARY KEY, deleted_at TEXT)")
+        .statement()
+        .await?;
+    db::query!("INSERT INTO editor_users (id) VALUES (1), (2)")
+        .statement()
+        .await?;
+    let page = app.get("/editor").await;
+    let token = page
+        .text()
+        .split_once("data-csrf=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    let post = || {
+        app.post("/editor")
+            .with_cookies_from(&page)
+            .header("Sec-Fetch-Site", "cross-site")
+            .header("X-CSRF-TOKEN", &token)
+    };
+
+    app.post("/editor")
+        .header("Sec-Fetch-Site", "cross-site")
+        .form([("action", "countUsers")])
+        .await
+        .assert_status(419);
+    assert_eq!(
+        post()
+            .form([("action", "countUsers")])
+            .await
+            .assert_ok()
+            .json(),
+        2
+    );
+    assert_eq!(
+        post()
+            .json(json!({"action": "countUsers", "data": []}))
+            .await
+            .assert_ok()
+            .json(),
+        2
+    );
+    post()
+        .form([("action", "countUsers"), ("action", "edit")])
+        .await
+        .assert_json_path("error", "Expected one Editor action");
+    post()
+        .form([("action", "create")])
+        .await
+        .assert_json_path("error", "No Editor rows were submitted");
+    post()
+        .form([("action", "unregistered")])
+        .await
+        .assert_json_path("error", "Unsupported Editor action");
+    Ok(())
+}
+
+fn custom_actions_app() -> Application {
+    use laravel::axum::{Form, Json};
+    use laravel_datatables::editor::{Editor, EditorActions, EditorColumn};
+
+    struct TestEditor;
+    impl Editor for TestEditor {
+        type Model = Product;
+
+        fn query() -> db::Builder<Product> {
+            Product::query().filter(Product::stock.gt(0))
+        }
+
+        fn columns() -> impl IntoIterator<Item = EditorColumn<Product>> {
+            []
+        }
+
+        fn custom_actions() -> EditorActions {
+            EditorActions::new()
+                .action(
+                    "fromForm",
+                    |Form(input): Form<HashMap<String, String>>| async move { Json(input) },
+                )
+                .action(
+                    "fromJson",
+                    |Json(input): Json<HashMap<String, String>>| async move { Json(input) },
+                )
+                .action("edit", || async { "must use built-in edit" })
+        }
+    }
+    sqlite_test_app(Application::configure().with_routing(|routing, _| {
+        routing.api(|routes| {
+            routes.post("/actions", TestEditor::process);
+        });
+    }))
+}
+
+#[laravel::test(app = custom_actions_app)]
+async fn editor_respects_model_scope_and_plain_delete(app: Application) -> laravel::Result<()> {
+    db::query!("CREATE TABLE products (id INTEGER PRIMARY KEY, sku TEXT, stock INTEGER)")
+        .statement()
+        .await?;
+    db::query!("INSERT INTO products VALUES (1,'Visible',1), (2,'Hidden',0)")
+        .statement()
+        .await?;
+    for action in ["restore", "forceDelete"] {
+        app.post("/api/actions")
+            .json(json!({"action":action, "data":{"1":{}}}))
+            .await
+            .assert_json_path("error", "This editor does not use soft deletes");
+    }
+    app.post("/api/actions")
+        .json(json!({"action":"read","ids":[1,2]}))
+        .await
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.id", 1);
+    app.post("/api/actions")
+        .json(json!({"action":"remove","data":{"1":{}, "2":{}}}))
+        .await
+        .assert_json_path("error", "This row is unavailable");
+    assert_eq!(db::table("products").count().await?, 2);
+    app.post("/api/actions")
+        .json(json!({"action":"remove","data":{"1":{}}}))
+        .await
+        .assert_json_path("action", "remove");
+    assert_eq!(db::table("products").count().await?, 1);
+    Ok(())
+}
+
+#[laravel::test(app = custom_actions_app)]
+async fn named_handlers_receive_the_original_payload(app: Application) {
+    app.post("/api/actions")
+        .form([("action", "fromForm"), ("reason", "A & B")])
+        .await
+        .assert_ok()
+        .assert_json_path("reason", "A & B");
+    app.post("/api/actions")
+        .json(json!({"action": "fromJson", "reason": "A & B"}))
+        .await
+        .assert_ok()
+        .assert_json_path("reason", "A & B");
+    app.post("/api/actions")
+        .form([("action", "edit")])
+        .await
+        .assert_json_path("error", "No Editor rows were submitted");
+}
+
+#[laravel::test(app = editor_test_app)]
 async fn editor_posts_create_edit_remove_with_csrf_and_atomic_batches(
     app: Application,
 ) -> laravel::Result<()> {
-    db::query!("CREATE TABLE editor_users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, team TEXT NOT NULL)")
+    db::query!("CREATE TABLE editor_users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, team TEXT NOT NULL, attachment TEXT NOT NULL DEFAULT '', deleted_at TEXT)")
         .statement()
         .await?;
 
@@ -428,6 +580,150 @@ async fn editor_posts_create_edit_remove_with_csrf_and_atomic_batches(
 }
 
 #[laravel::test(app = editor_test_app)]
+async fn editor_reads_restores_and_permanently_deletes_scoped_batches(
+    app: Application,
+) -> laravel::Result<()> {
+    db::query!(
+        "CREATE TABLE editor_users (id INTEGER PRIMARY KEY, name TEXT, team TEXT, attachment TEXT NOT NULL DEFAULT '', deleted_at TEXT)"
+    )
+    .statement()
+    .await?;
+    db::query!("INSERT INTO editor_users (id, name, team, deleted_at) VALUES (1, 'Ada', 'Engineering', NULL), (2, 'Grace', 'Research', '2026-01-01')").statement().await?;
+    let page = app.get("/editor").await;
+    let token = page
+        .text()
+        .split_once("data-csrf=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    let post = || {
+        app.post("/editor")
+            .with_cookies_from(&page)
+            .header("X-CSRF-TOKEN", &token)
+    };
+    post()
+        .form([("action", "read"), ("ids[]", "1"), ("ids[]", "2")])
+        .await
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.DT_RowId", "1");
+    post()
+        .json(json!({"action":"read","ids":[2,1]}))
+        .await
+        .assert_json_count_at("data", 1);
+    app.get("/editor?draw=1&trash=1")
+        .await
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.name", "Grace");
+    for action in ["restore", "forceDelete"] {
+        post()
+            .json(json!({"action":action,"data":{"2":{"id":2}, "3":{"id":3}}}))
+            .await
+            .assert_json_path("error", "This row is unavailable");
+        app.get("/editor?draw=1&trash=1")
+            .await
+            .assert_json_count_at("data", 1);
+    }
+    post()
+        .json(json!({"action":"restore","data":{"2":{"name":""}}}))
+        .await
+        .assert_json_path("fieldErrors.0.name", "name");
+    post()
+        .json(json!({"action":"restore","data":{"2":{"id":2,"team":"ignored"}}}))
+        .await
+        .assert_json_path("data.0.team", "Research")
+        .assert_json_path("data.0.DT_RowId", "2");
+    app.get("/editor?draw=2")
+        .await
+        .assert_json_count_at("data", 2);
+    post()
+        .form([("action", "remove"), ("data[2][id]", "2")])
+        .await
+        .assert_ok();
+    post()
+        .form([("action", "forceDelete"), ("data[2][id]", "2")])
+        .await
+        .assert_json_path("action", "forceDelete");
+    assert_eq!(db::table("editor_users").count().await?, 1);
+    Ok(())
+}
+
+#[laravel::test(app = editor_test_app)]
+async fn editor_upload_attaches_a_file_to_a_user_and_can_clear_it(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel::http::client::Attachment;
+    db::query!("CREATE TABLE editor_users (id INTEGER PRIMARY KEY, name TEXT, team TEXT, attachment TEXT NOT NULL DEFAULT '', deleted_at TEXT)").statement().await?;
+    let disk = laravel::storage::fake("public")?;
+    let page = app.get("/editor").await;
+    let token = page
+        .text()
+        .split_once("data-csrf=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    let post = || {
+        app.post("/editor")
+            .with_cookies_from(&page)
+            .header("X-CSRF-TOKEN", &token)
+    };
+    let png: &[u8] = b"\x89PNG\r\n\x1a\n";
+    for (field, bytes) in [("unknown", png), ("attachment", b"just text".as_slice())] {
+        post()
+            .attach("upload", Attachment::from_data(bytes, "avatar.png"))
+            .form([("action", "upload"), ("uploadField", field)])
+            .await
+            .assert_json_path("fieldErrors.0.name", field);
+    }
+    let response = post()
+        .attach("upload", Attachment::from_data(png, "avatar.png"))
+        .form([("action", "upload"), ("uploadField", "attachment")])
+        .await;
+    response.assert_ok().assert_json_path("action", "upload");
+    let json = response.json();
+    let id = json["upload"]["id"].as_str().unwrap();
+    assert!(id.starts_with("editor/"));
+    assert_eq!(json["files"]["files"][id]["original_name"], "avatar.png");
+    assert!(disk.exists(id).await?);
+
+    post()
+        .form([
+            ("action", "create"),
+            ("data[0][name]", "Ada"),
+            ("data[0][team]", "Research"),
+            ("data[0][attachment]", id),
+        ])
+        .await
+        .assert_json_path("data.0.attachment", id);
+    app.get("/editor?draw=1")
+        .await
+        .assert_json_path("data.0.attachment", id);
+    for invalid in ["editor/missing.png", "../elsewhere.png"] {
+        post()
+            .form([("action", "edit"), ("data[1][attachment]", invalid)])
+            .await
+            .assert_json_path("fieldErrors.0.name", "attachment");
+    }
+    post()
+        .form([("action", "edit"), ("data[1][team]", "New team")])
+        .await
+        .assert_json_path("data.0.attachment", id);
+    post()
+        .form([("action", "edit"), ("data[1][attachment]", "")])
+        .await
+        .assert_json_path("data.0.attachment", "");
+    app.get("/editor?draw=2")
+        .await
+        .assert_json_path("data.0.attachment", "");
+    Ok(())
+}
+
+#[laravel::test(app = editor_test_app)]
 async fn editor_rejects_invalid_form_actions_and_duplicate_fields(app: Application) {
     let page = app.get("/editor").await;
     let token = page
@@ -446,7 +742,7 @@ async fn editor_rejects_invalid_form_actions_and_duplicate_fields(app: Applicati
             .header("X-CSRF-TOKEN", &token)
     };
     form()
-        .form([("action", "upload"), ("data[0][name]", "Ada")])
+        .form([("action", "notRegistered"), ("data[0][name]", "Ada")])
         .await
         .assert_json_path("error", "Unsupported Editor action");
     form()

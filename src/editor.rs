@@ -1,104 +1,44 @@
 //! Server-side protocol for DataTables Editor mutations.
 
+mod request;
+mod upload;
+
 use std::{collections::BTreeMap, fmt, future::Future, str::FromStr};
 
 use laravel::{
     axum::{
-        Form, Json,
-        body::{Body, to_bytes},
-        extract::{FromRequest, Request},
+        Json,
+        handler::Handler as _,
         response::{IntoResponse, Response},
+        routing::{MethodFilter, MethodRouter},
     },
     db,
     model::{__delete, __query, Assignments, Column, Fill, Model, UpdateBuilder},
-    validation::{Rules, ValidationError},
+    routing::Handler,
+    validation::{Rule, Rules, ValidationError},
 };
 use serde::Serialize;
 
-const MAX_BODY_BYTES: usize = 64 * 1024;
-const MAX_ROWS: usize = 100;
+pub use request::EditorRequest;
+use request::{RowAction, Submission};
 
 pub type EditorFields = BTreeMap<String, String>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action {
-    Create,
-    Edit,
-    Remove,
+/// Named custom handlers for one Editor. Each accepts the same extractors and responses as a Laravel route.
+#[derive(Default)]
+pub struct EditorActions {
+    handlers: BTreeMap<&'static str, MethodRouter>,
 }
 
-/// A form submission extracted directly by Laravel from an Editor POST request.
-pub struct EditorRequest {
-    action: Action,
-    rows: BTreeMap<String, EditorFields>,
-}
-
-impl<S: Send + Sync> FromRequest<S> for EditorRequest {
-    type Rejection = EditorError;
-
-    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
-        let (parts, body) = request.into_parts();
-        let body = to_bytes(body, MAX_BODY_BYTES).await.map_err(|_| {
-            EditorError::message("Editor submission exceeds the body limit or could not be read")
-        })?;
-        let Form(pairs) = Form::<Vec<(String, String)>>::from_request(
-            Request::from_parts(parts, Body::from(body)),
-            state,
-        )
-        .await
-        .map_err(|_| EditorError::message("Expected an Editor form submission"))?;
-        Self::parse(pairs)
+impl EditorActions {
+    pub fn new() -> Self {
+        Self::default()
     }
-}
 
-impl EditorRequest {
-    fn parse(pairs: Vec<(String, String)>) -> Result<Self, EditorError> {
-        let mut action = None;
-        let mut rows = BTreeMap::<String, EditorFields>::new();
-        for (key, value) in pairs {
-            if key == "action" {
-                let parsed = match value.as_str() {
-                    "create" => Action::Create,
-                    "edit" => Action::Edit,
-                    "remove" => Action::Remove,
-                    _ => return Err(EditorError::message("Unsupported Editor action")),
-                };
-                if action.replace(parsed).is_some() {
-                    return Err(EditorError::message("Expected one Editor action"));
-                }
-            } else if let Some(key) = key.strip_prefix("data[") {
-                let (id, field) = key
-                    .strip_suffix(']')
-                    .and_then(|key| key.split_once("]["))
-                    .filter(|(id, field)| {
-                        !id.is_empty()
-                            && id.len() <= 128
-                            && !id.contains(['[', ']'])
-                            && !field.is_empty()
-                            && !field.contains(['[', ']'])
-                    })
-                    .ok_or_else(|| EditorError::message("Invalid Editor row or field"))?;
-                if rows
-                    .entry(id.to_owned())
-                    .or_default()
-                    .insert(field.to_owned(), value)
-                    .is_some()
-                {
-                    return Err(EditorError::message("Duplicate Editor field"));
-                }
-                if rows.len() > MAX_ROWS {
-                    return Err(EditorError::message("Too many Editor rows"));
-                }
-            }
-        }
-        let action = action.ok_or_else(|| EditorError::message("Missing Editor action"))?;
-        if rows.is_empty() {
-            return Err(EditorError::message("No Editor rows were submitted"));
-        }
-        if action == Action::Create && rows.keys().any(|key| key.parse::<usize>().is_err()) {
-            return Err(EditorError::message("Invalid Editor create row index"));
-        }
-        Ok(Self { action, rows })
+    pub fn action<T: 'static>(mut self, name: &'static str, handler: impl Handler<T>) -> Self {
+        self.handlers
+            .insert(name, handler.into_method_router(MethodFilter::POST));
+        self
     }
 }
 
@@ -153,7 +93,23 @@ impl IntoResponse for EditorError {
 
 #[derive(Serialize)]
 struct EditorResponse<T> {
+    action: &'static str,
     data: Vec<T>,
+}
+
+#[derive(Serialize)]
+struct EditorRow<M> {
+    #[serde(flatten)]
+    model: M,
+    #[serde(rename = "DT_RowId")]
+    id: String,
+}
+
+impl<M: Model> From<M> for EditorRow<M> {
+    fn from(model: M) -> Self {
+        let id = M::META.key.get(&model).to_string();
+        Self { model, id }
+    }
 }
 
 type AssignColumn<M> = dyn Fn(&mut Assignments<M>, &str) -> Result<(), EditorError> + Send + Sync;
@@ -200,8 +156,31 @@ pub trait Editor {
         __query::<Self::Model>()
     }
 
+    /// Set this to the nullable timestamp column to enable soft deletion on this editor.
+    const DELETED_AT: Option<&'static str> = None;
+
+    fn active_query() -> db::Builder<Self::Model> {
+        let query = Self::query();
+        match Self::DELETED_AT {
+            Some(column) => query.filter(db::col(column).is_null()),
+            None => query,
+        }
+    }
+
+    const UPLOAD_DISK: &'static str = "public";
+    const UPLOAD_DIRECTORY: &'static str = "editor";
+
+    /// Return the file rules for an accepted uploadField.
+    fn upload_rules(_field: &str) -> Option<Vec<Rule>> {
+        None
+    }
+
     fn authorize() -> laravel::Result<()> {
         Ok(())
+    }
+
+    fn custom_actions() -> EditorActions {
+        EditorActions::new()
     }
 
     fn create_rules() -> Rules {
@@ -219,6 +198,44 @@ pub trait Editor {
     fn process(request: EditorRequest) -> impl Future<Output = laravel::Result<Response>> + Send {
         async move {
             Self::authorize()?;
+            let (action, rows) = match request.0 {
+                Submission::Rows(action, rows) => (action, rows),
+                Submission::Upload(request) => return upload::handle::<Self>(request).await,
+                Submission::Read(ids) => {
+                    let keys = match ids
+                        .iter()
+                        .map(|id| row_key::<Self::Model>(id))
+                        .collect::<Result<Vec<_>, _>>()
+                    {
+                        Ok(keys) => keys,
+                        Err(error) => return Ok(error.into_response()),
+                    };
+                    let data = if keys.is_empty() {
+                        Vec::new()
+                    } else {
+                        Self::active_query()
+                            .filter(db::col(Self::Model::META.key.name()).is_in(keys))
+                            .get()
+                            .await?
+                            .into_iter()
+                            .map(EditorRow::from)
+                            .collect()
+                    };
+                    return Ok(Json(EditorResponse {
+                        action: "read",
+                        data,
+                    })
+                    .into_response());
+                }
+                Submission::Custom(name, request) => {
+                    return match Self::custom_actions().handlers.remove(name.as_str()) {
+                        Some(handler) => Ok(handler.call(request, ()).await),
+                        None => {
+                            Ok(EditorError::message("Unsupported Editor action").into_response())
+                        }
+                    };
+                }
+            };
             let connection = match Self::Model::META.connection {
                 Some(name) => db::connection(name)?,
                 None => db::default_connection()?,
@@ -227,65 +244,24 @@ pub trait Editor {
             let result = connection
                 .transaction(async |_| {
                     let mut data = Vec::new();
-                    for (id, mut fields) in request.rows {
+                    for (id, mut fields) in rows {
                         for value in fields.values_mut() {
                             *value = value.trim().to_owned();
                         }
-                        if request.action == Action::Create {
-                            let values = writable_values(&columns, &fields)?;
-                            validate(Self::create_rules(), &fields).await?;
-                            let builder: laravel::model::CreateBuilder<Self::Model> =
-                                Self::query().create().into();
-                            let model = builder.fill(values).await?;
-                            let key = Self::Model::META.key.get(&model).clone();
-                            data.push(
-                                Self::query()
-                                    .filter(
-                                        db::col(Self::Model::META.key.name())
-                                            .eq(db::IntoExpr::into_expr(key)),
-                                    )
-                                    .first()
-                                    .await?
-                                    .ok_or_else(unavailable)?,
-                            );
-                            continue;
-                        }
-
-                        let key = id
-                            .parse::<<Self::Model as Model>::Key>()
-                            .map_err(|_| EditorError::message("Invalid row ID"))?;
-                        if key.to_string() != id {
-                            return Err(EditorError::message("Invalid row ID").into());
-                        }
-                        let mut model = Self::query()
-                            .lock_for_update()
-                            .filter(
-                                db::col(Self::Model::META.key.name())
-                                    .eq(db::IntoExpr::into_expr(key.clone())),
-                            )
-                            .first()
-                            .await?
-                            .ok_or_else(unavailable)?;
-                        if request.action == Action::Remove {
-                            validate(Self::remove_rules(&model), &fields).await?;
-                            __delete(model).await?;
-                        } else {
-                            let values = writable_values(&columns, &fields)?;
-                            validate(Self::edit_rules(&model), &fields).await?;
-                            UpdateBuilder::new(&mut model).fill(values).await?;
-                            data.push(
-                                Self::query()
-                                    .filter(
-                                        db::col(Self::Model::META.key.name())
-                                            .eq(db::IntoExpr::into_expr(key)),
-                                    )
-                                    .first()
-                                    .await?
-                                    .ok_or_else(unavailable)?,
-                            );
+                        if let Some(model) =
+                            change_row::<Self>(action, &id, &fields, &columns).await?
+                        {
+                            data.push(EditorRow::from(model));
                         }
                     }
-                    Ok(EditorResponse { data })
+                    let action = match action {
+                        RowAction::Create => "create",
+                        RowAction::Edit => "edit",
+                        RowAction::Remove => "remove",
+                        RowAction::Restore => "restore",
+                        RowAction::ForceDelete => "forceDelete",
+                    };
+                    Ok(EditorResponse { action, data })
                 })
                 .await;
 
@@ -302,6 +278,99 @@ pub trait Editor {
     }
 }
 
+fn by_key<M: Model>(query: db::Builder<M>, key: M::Key) -> db::Builder<M> {
+    query.filter(db::col(M::META.key.name()).eq(db::IntoExpr::into_expr(key)))
+}
+
+fn deletion_column<E: Editor + ?Sized>() -> Result<&'static str, EditorError> {
+    E::DELETED_AT.ok_or_else(|| EditorError::message("This editor does not use soft deletes"))
+}
+
+async fn change_row<E: Editor + ?Sized>(
+    action: RowAction,
+    id: &str,
+    fields: &EditorFields,
+    columns: &[EditorColumn<E::Model>],
+) -> laravel::Result<Option<E::Model>> {
+    let key = match action {
+        RowAction::Create => {
+            let values = writable_values(columns, fields, E::DELETED_AT)?;
+            validate(E::create_rules(), fields).await?;
+            let builder: laravel::model::CreateBuilder<E::Model> = E::query().create().into();
+            let model = builder.fill(values).await?;
+            E::Model::META.key.get(&model).clone()
+        }
+        RowAction::Edit => {
+            let key = row_key::<E::Model>(id)?;
+            let mut model = by_key(E::active_query(), key.clone())
+                .lock_for_update()
+                .first()
+                .await?
+                .ok_or_else(unavailable)?;
+            let values = writable_values(columns, fields, E::DELETED_AT)?;
+            validate(E::edit_rules(&model), fields).await?;
+            UpdateBuilder::new(&mut model).fill(values).await?;
+            key
+        }
+        RowAction::Restore => {
+            let column = deletion_column::<E>()?;
+            let key = row_key::<E::Model>(id)?;
+            let trashed = E::query().filter(db::col(column).is_not_null());
+            let model = by_key(trashed, key.clone())
+                .lock_for_update()
+                .first()
+                .await?
+                .ok_or_else(unavailable)?;
+            validate(E::edit_rules(&model), fields).await?;
+            laravel::model::__update_values(
+                &model,
+                db::Values::new().set(column, db::raw!("NULL")),
+            )
+            .await?;
+            key
+        }
+        RowAction::Remove | RowAction::ForceDelete => {
+            let query = if action == RowAction::ForceDelete {
+                deletion_column::<E>()?;
+                E::query()
+            } else {
+                E::active_query()
+            };
+            let model = by_key(query, row_key::<E::Model>(id)?)
+                .lock_for_update()
+                .first()
+                .await?
+                .ok_or_else(unavailable)?;
+            validate(E::remove_rules(&model), fields).await?;
+            if let (RowAction::Remove, Some(column)) = (action, E::DELETED_AT) {
+                laravel::model::__update_values(
+                    &model,
+                    db::Values::new().set(column, db::raw!("CURRENT_TIMESTAMP")),
+                )
+                .await?;
+            } else {
+                __delete(model).await?;
+            }
+            return Ok(None);
+        }
+    };
+    let model = by_key(E::active_query(), key)
+        .first()
+        .await?
+        .ok_or_else(unavailable)?;
+    Ok(Some(model))
+}
+
+fn row_key<M: Model<Key: FromStr>>(id: &str) -> Result<M::Key, EditorError> {
+    let key = id
+        .parse::<M::Key>()
+        .map_err(|_| EditorError::message("Invalid row ID"))?;
+    if key.to_string() != id {
+        return Err(EditorError::message("Invalid row ID"));
+    }
+    Ok(key)
+}
+
 fn unavailable() -> EditorError {
     EditorError::message("This row is unavailable")
 }
@@ -309,12 +378,17 @@ fn unavailable() -> EditorError {
 fn writable_values<M: Model>(
     columns: &[EditorColumn<M>],
     fields: &EditorFields,
+    deleted_at: Option<&str>,
 ) -> Result<EditorValues<M>, EditorError> {
     let mut values = Assignments::default();
     for (name, value) in fields {
         let column = columns
             .iter()
-            .find(|column| column.name == name && column.name != M::META.key.name())
+            .find(|column| {
+                column.name == name
+                    && column.name != M::META.key.name()
+                    && Some(column.name) != deleted_at
+            })
             .ok_or_else(|| EditorError::message("This field cannot be edited"))?;
         (column.assign)(&mut values, value)?;
     }

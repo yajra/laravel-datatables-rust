@@ -1,5 +1,11 @@
 // Mounts DataTables with options serialized by HtmlBuilder.
-export function mountDataTable(element, { buttons, ...options }) {
+const editorButtons = ['duplicate', 'duplicateSingle', 'restore', 'forceDelete', 'forceDeleteSingle'];
+
+export function mountDataTable(element, { buttons, ...options }, {
+    editor,
+    selectedRows = table => table.select ? table.rows({ selected: true }).nodes().toArray() : [],
+} = {}) {
+    buttons = buttons?.filter(button => editor || !editorButtons.includes(button.kind));
     if (!buttons?.length) {
         return new DataTable(element, options);
     }
@@ -20,9 +26,35 @@ export function mountDataTable(element, { buttons, ...options }) {
         const control = document.createElement('button');
         control.type = 'button';
         control.textContent = button.text;
+        if (editorButtons.includes(button.kind)) {
+            const update = () => {
+                const count = selectedRows(table).length;
+                control.disabled = button.kind.endsWith('Single') ? count !== 1 : count === 0;
+            };
+            element.addEventListener('change', update);
+            table.on('select deselect draw', update);
+            table.on('destroy', () => element.removeEventListener('change', update));
+            update();
+        }
         control.addEventListener('click', async () => {
             status.textContent = '';
             switch (button.kind) {
+                case 'duplicateSingle':
+                case 'duplicate':
+                    editor.edit(selectedRows(table), { title: 'Duplicate selected rows', buttons: 'Create copies' }).mode('create');
+                    break;
+                case 'restore':
+                case 'forceDeleteSingle':
+                case 'forceDelete':
+                    editor.remove(selectedRows(table), {
+                        title: button.text,
+                        message: button.kind === 'restore' ? 'Restore the selected rows?' : 'Permanently delete the selected rows?',
+                        buttons: [
+                            { text: 'Cancel', action() { this.close(); } },
+                            { text: button.text, action() { this.submit(null, null, data => { data.action = button.kind === 'restore' ? 'restore' : 'forceDelete'; }); } },
+                        ],
+                    });
+                    break;
                 case 'reload':
                     table.ajax.reload(null, false);
                     break;

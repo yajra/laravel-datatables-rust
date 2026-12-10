@@ -13,6 +13,11 @@ pub struct Button {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum ButtonKind {
+    Duplicate,
+    DuplicateSingle,
+    Restore,
+    ForceDelete,
+    ForceDeleteSingle,
     Csv,
     Reload,
     Reset,
@@ -29,6 +34,42 @@ impl Button {
 
     pub(super) fn csv_filename(&self) -> Option<&str> {
         self.filename.as_deref()
+    }
+
+    pub const fn duplicate() -> Self {
+        Self {
+            kind: ButtonKind::Duplicate,
+            text: "Duplicate",
+            filename: None,
+        }
+    }
+
+    pub const fn duplicate_single() -> Self {
+        let mut button = Self::duplicate();
+        button.kind = ButtonKind::DuplicateSingle;
+        button
+    }
+
+    pub const fn force_delete_single() -> Self {
+        let mut button = Self::force_delete();
+        button.kind = ButtonKind::ForceDeleteSingle;
+        button
+    }
+
+    pub const fn restore() -> Self {
+        Self {
+            kind: ButtonKind::Restore,
+            text: "Restore",
+            filename: None,
+        }
+    }
+
+    pub const fn force_delete() -> Self {
+        Self {
+            kind: ButtonKind::ForceDelete,
+            text: "Delete permanently",
+            filename: None,
+        }
     }
 
     pub const fn reload() -> Self {

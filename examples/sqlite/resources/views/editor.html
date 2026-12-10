@@ -9,15 +9,22 @@
         <header class="page-heading">
             <div>
                 <h1>Editor</h1>
-                <p>Create, edit, and remove users in a separate SQLite demo table.</p>
+                <p>Manage users in a separate SQLite demo table.</p>
             </div>
             <a class="setup-link" href="#standalone-setup">Editor setup ↓</a>
         </header>
+        <nav class="demo-nav" aria-label="Editor records">
+            <a href="/editor"{% if not trash %} aria-current="page"{% endif %}>Active users</a>
+            <a href="/editor?trash=1"{% if trash %} aria-current="page"{% endif %}>Trash</a>
+        </nav>
         <div class="table-panel">
-            <div id="editor-actions" class="dt-rust-buttons" data-csrf="{{ csrf_token() }}" data-assets="{{ editor_assets }}" hidden>
+            <div id="editor-actions" class="dt-rust-buttons" data-csrf="{{ csrf_token() }}" data-assets="{{ editor_assets }}" data-trash="{{ trash }}" hidden>
+                {% if not trash %}
                 <button type="button" id="editor-create">Create</button>
                 <button type="button" id="editor-edit" disabled>Edit selected</button>
-                <button type="button" id="editor-remove" disabled>Remove selected</button>
+                <button type="button" id="editor-remove" disabled>Move to trash</button>
+                {% endif %}
+                <button type="button" id="editor-count">Count users</button>
             </div>
             <p id="table-status" role="status"></p>
             {{ datatable_table }}
@@ -52,7 +59,27 @@ routes.post("/editor", UsersEditor::process);</code></pre>
 
         const controls = document.querySelector('#editor-actions');
         const status = document.querySelector('#table-status');
+        // The public disk serves the saved file ID, including after a page reload.
+        function attachmentPreview(id) {
+            const link = document.createElement('a');
+            link.href = '/storage/' + id.split('/').map(encodeURIComponent).join('/');
+            link.target = '_blank';
+            link.rel = 'noopener';
+            if (id.endsWith('.pdf')) {
+                link.textContent = 'View PDF';
+            } else {
+                const image = document.createElement('img');
+                image.src = link.href;
+                image.alt = 'View attached image';
+                image.className = 'attachment-preview';
+                link.append(image);
+            }
+            return link.outerHTML;
+        }
+
         const options = JSON.parse(document.querySelector('#datatable-options').textContent);
+        options.columns.find(column => column.data === 'attachment').render =
+            (id, type) => type === 'display' ? (id ? attachmentPreview(id) : '—') : id;
         const element = document.querySelector('#users');
         const client = document.createElement('script');
         client.src = '/editor/dataTables.editor.js';
@@ -84,8 +111,19 @@ routes.post("/editor", UsersEditor::process);</code></pre>
                     fields: [
                         { label: 'Name', name: 'name' },
                         { label: 'Team', name: 'team' },
+                        {
+                            label: 'Attachment',
+                            name: 'attachment',
+                            type: 'upload',
+                            attr: { accept: 'image/png,image/jpeg,application/pdf' },
+                            display: attachmentPreview,
+                            noFileText: 'No attachment',
+                            clearText: 'Clear attachment',
+                            fieldInfo: 'PNG, JPEG, or PDF, up to 2 MiB.',
+                        },
                     ],
                 });
+                const selected = () => [...element.querySelectorAll('tbody input:checked')].map(input => input.closest('tr'));
                 const table = mountDataTable(element, {
                     ...options,
                     rowId: 'id',
@@ -95,27 +133,37 @@ routes.post("/editor", UsersEditor::process);</code></pre>
                         checkbox.setAttribute('aria-label', 'Select ' + data.name);
                         row.cells[0].prepend(checkbox, ' ');
                     },
-                });
+                }, { editor, selectedRows: selected });
                 const edit = document.querySelector('#editor-edit');
                 const remove = document.querySelector('#editor-remove');
-                const selected = () => [...element.querySelectorAll('tbody input:checked')]
-                    .map(input => input.closest('tr'));
-                const updateActions = () => {
-                    edit.disabled = remove.disabled = selected().length === 0;
-                };
-                element.addEventListener('change', updateActions);
-                table.on('draw', updateActions);
                 controls.hidden = false;
-                document.querySelector('#editor-create').onclick = () =>
-                    editor.create({ title: 'Create user', buttons: 'Create' });
-                edit.onclick = () =>
-                    editor.edit(selected(), { title: 'Edit users', buttons: 'Save' });
-                remove.onclick = () =>
-                    editor.remove(selected(), { title: 'Remove users', message: 'Remove the selected users?', buttons: 'Remove' });
-                element.addEventListener('dblclick', event => {
-                    const cell = event.target.closest('tbody td');
-                    if (cell && cell.cellIndex > 0) editor.inline(cell, { onBlur: 'submit' });
-                });
+                if (controls.dataset.trash !== 'true') {
+                    const updateActions = () => { edit.disabled = remove.disabled = !selected().length; };
+                    element.addEventListener('change', updateActions);
+                    table.on('draw', updateActions);
+                    document.querySelector('#editor-create').onclick = () =>
+                        editor.create({ title: 'Create user', buttons: 'Create' });
+                    edit.onclick = () => editor.edit(selected(), { title: 'Edit users', buttons: 'Save' });
+                    remove.onclick = () => editor.remove(selected(), { title: 'Move to trash', message: 'Move the selected users to trash?', buttons: 'Move to trash' });
+                    element.addEventListener('dblclick', event => {
+                        const cell = event.target.closest('tbody td');
+                        if (cell && [1, 2].includes(cell.cellIndex)) editor.inline(cell, { onBlur: 'submit' });
+                    });
+                }
+                document.querySelector('#editor-count').onclick = async () => {
+                    try {
+                        const response = await fetch('/editor', {
+                            method: 'POST',
+                            headers: { 'X-CSRF-TOKEN': controls.dataset.csrf, 'Accept': 'application/json' },
+                            body: new URLSearchParams({ action: 'countUsers' }),
+                        });
+                        const count = await response.json();
+                        if (!response.ok || !Number.isInteger(count)) throw new Error();
+                        status.textContent = `Editor users: ${count}`;
+                    } catch {
+                        status.textContent = 'Could not count users. Try again.';
+                    }
+                };
             }
         } catch {
             status.textContent = 'The table could not load. Refresh to try again.';

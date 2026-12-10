@@ -110,6 +110,35 @@ Implement `laravel_datatables::editor::Editor` with a model, writable columns, a
 
 Register `UsersEditor::process` as a POST handler. The package validates and persists each submission in a transaction on the model's database connection. Use Laravel's web group and send the CSRF token for session-based actions. See [the demo editor](examples/sqlite/src/editor_demo.rs) for an example.
 
+### Built-in Editor actions
+
+| Action | Behavior |
+| --- | --- |
+| `create`, `edit`, `remove` | Validate and write selected rows in a single transaction. |
+| Duplicate | `Button::duplicate()` opens the selected rows in Editor and submits a new `create` request. The copies get new keys and run `create_rules()`. |
+| `read` | POST an `ids` array to fetch active rows by key. Each result includes `DT_RowId`. |
+| `restore` | Restore soft-deleted rows after `edit_rules()` passes. |
+| `forceDelete` | Permanently delete selected rows on a soft-delete editor after `remove_rules()` passes. |
+| `upload` | Submit a multipart form with `action=upload`, a file named `upload`, and `uploadField`. Editor receives `upload.id` and file metadata in `files.files[id]`. |
+
+For soft deletes, add a nullable timestamp column and set `const DELETED_AT: Option<&'static str> = Some("deleted_at");` in your `Editor` implementation. Use `Self::query()` for the application's base scope and `Self::active_query()` for the active list. The [demo’s trash view](http://127.0.0.1:18348/editor?trash=1) shows `Button::restore()` and `Button::force_delete()`.
+
+Pass the Editor instance to the browser helper as `mountDataTable(element, options, { editor })`. Editor buttons use DataTables Select by default. Use `Button::duplicate_single()` and `Button::force_delete_single()` when exactly one row must be selected. For checkboxes, pass `selectedRows: table => ...` returning the selected row nodes.
+
+Implement `upload_rules(field)` to enable each upload field and set its Laravel file rules. In the demo, the **Attachment** field inside Editor’s create and edit forms accepts PNG, JPEG, and PDF files up to 2 MiB. Editor uploads the file immediately. Saving the form writes its ID to `editor_users.attachment`. Reopen the row to view, replace, or clear the attachment. The default destination is the `editor` directory on the `public` storage disk. Override `UPLOAD_DISK` or `UPLOAD_DIRECTORY` to use another publicly URL-addressable location.
+
+### Custom Editor actions
+
+Register named handlers in the editor's `custom_actions()` method. For example, the demo's **Count users** button posts `action=countUsers` to `/editor`.
+
+```rust
+fn custom_actions() -> EditorActions {
+    EditorActions::new().action("countUsers", Self::count_users)
+}
+```
+
+Chain another `.action(name, handler)` for each additional command. Each handler can use Laravel's route extractors, including `Request`, and return its own response. Custom actions accept a URL-encoded form or JSON object with an `action` field. Rows are optional. The editor's `authorize()` hook runs before dispatch. Each handler owns its validation and any transaction it needs.
+
 ## Checks
 
 ```sh

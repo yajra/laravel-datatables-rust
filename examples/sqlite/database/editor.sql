@@ -3,7 +3,9 @@ BEGIN;
 CREATE TABLE IF NOT EXISTS editor_users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
-    team TEXT NOT NULL
+    team TEXT NOT NULL,
+    attachment TEXT NOT NULL DEFAULT '',
+    deleted_at TEXT
 );
 
 INSERT INTO editor_users (id, name, team)

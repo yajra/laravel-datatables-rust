@@ -13,6 +13,13 @@ seed_if_missing() {
 
 seed_if_missing users database/demo.sql
 seed_if_missing editor_users database/editor.sql
+if [ "$(sqlite3 -bail "$database" "SELECT count(*) FROM pragma_table_info('editor_users') WHERE name='deleted_at'")" = 0 ]; then
+    sqlite3 -bail "$database" 'ALTER TABLE editor_users ADD COLUMN deleted_at TEXT'
+fi
+
+if [ "$(sqlite3 -bail "$database" "SELECT count(*) FROM pragma_table_info('editor_users') WHERE name='attachment'")" = 0 ]; then
+    sqlite3 -bail "$database" "ALTER TABLE editor_users ADD COLUMN attachment TEXT NOT NULL DEFAULT ''"
+fi
 
 export APP_ENV=local APP_DEBUG=true APP_URL=http://127.0.0.1:18348
 export DB_CONNECTION=sqlite DATABASE_URL="sqlite://$database"
