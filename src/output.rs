@@ -219,10 +219,6 @@ impl<T: Serialize> FormattedTable<T> {
     }
 
     pub async fn to_json(self) -> laravel::Result<Response> {
-        self.json().await
-    }
-
-    pub async fn json(self) -> laravel::Result<Response> {
         self.make(true).await
     }
 
@@ -400,7 +396,7 @@ impl<T: Serialize> FormattedTable<T> {
                 rows.push(value);
             }
             let (total, filtered, mut rows) = if let Some(request) = collection_request {
-                let page = request.collection(rows).json()?.0;
+                let page = request.collection(rows).to_json()?.0;
                 let mut rows = page.data;
                 if self.index
                     && !self

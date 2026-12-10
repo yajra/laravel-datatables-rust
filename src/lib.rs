@@ -342,14 +342,14 @@ impl<M: laravel::model::Model + Serialize> IntoDataTable for Builder<M> {
         self,
         request: DataTables,
     ) -> impl Future<Output = laravel::Result<laravel::axum::Json<Page<M>>>> + Send {
-        request.eloquent(self).json()
+        request.eloquent(self).to_json()
     }
 }
 impl<T: Serialize + Send + 'static> IntoDataTable for Vec<T> {
     type Row = T;
     const DATABASE: bool = false;
     async fn fetch(self, request: DataTables) -> laravel::Result<laravel::axum::Json<Page<T>>> {
-        request.collection(self).json()
+        request.collection(self).to_json()
     }
 }
 

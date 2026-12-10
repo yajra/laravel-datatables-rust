@@ -98,7 +98,7 @@ impl<M> QueryDataTable<M> {
                     callbacks: self.callbacks,
                     engine: Default::default(),
                 }
-                .json::<T>()
+                .to_json::<T>()
             },
             crate::output::SourceKind::Database,
         )
@@ -107,7 +107,7 @@ impl<M> QueryDataTable<M> {
     /// Return the requested JSON page or CSV attachment.
     pub async fn respond<T: FromRow + Serialize>(self) -> laravel::Result<Response> {
         if !self.request.csv {
-            return Ok(self.json::<T>().await?.into_response());
+            return Ok(self.to_json::<T>().await?.into_response());
         }
 
         let service = CsvExport::new(&self.request.columns)?;
@@ -117,7 +117,11 @@ impl<M> QueryDataTable<M> {
     }
 
     /// Decode the requested page into a struct supplied by the caller.
-    pub async fn json<T: FromRow + Serialize>(self) -> laravel::Result<Json<Page<T>>> {
+    #[expect(
+        clippy::wrong_self_convention,
+        reason = "to_json consumes the query and its one-shot callbacks"
+    )]
+    pub async fn to_json<T: FromRow + Serialize>(self) -> laravel::Result<Json<Page<T>>> {
         let (query, total, filtered) =
             paginate(&self.request, self.query, self.callbacks, |_| true, "id").await?;
         let rows = query.into_query().select_as::<T>().await?;
@@ -137,7 +141,7 @@ impl<M: Model + Serialize> EloquentDataTable<M> {
                     callbacks: self.callbacks,
                     engine: Default::default(),
                 }
-                .json()
+                .to_json()
             },
             crate::output::SourceKind::Database,
         )
@@ -146,7 +150,7 @@ impl<M: Model + Serialize> EloquentDataTable<M> {
     /// Return the requested JSON page or CSV attachment.
     pub async fn respond(self) -> laravel::Result<Response> {
         if !self.request.csv {
-            return Ok(self.json().await?.into_response());
+            return Ok(self.to_json().await?.into_response());
         }
 
         let service = CsvExport::new(&self.request.columns)?;
@@ -161,7 +165,11 @@ impl<M: Model + Serialize> EloquentDataTable<M> {
     }
 
     /// Fetch the requested page as models, applying the builder's eager loading.
-    pub async fn json(self) -> laravel::Result<Json<Page<M>>> {
+    #[expect(
+        clippy::wrong_self_convention,
+        reason = "to_json consumes the query and its one-shot callbacks"
+    )]
+    pub async fn to_json(self) -> laravel::Result<Json<Page<M>>> {
         let (query, total, filtered) = paginate(
             &self.request,
             self.query,

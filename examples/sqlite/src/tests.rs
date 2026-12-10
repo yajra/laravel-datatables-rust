@@ -111,14 +111,14 @@ fn products_app() -> Application {
                 table
                     .query(db::table("products"))
                     .columns(product_columns())
-                    .json::<Product>()
+                    .to_json::<Product>()
                     .await
             });
             routes.get("/products/model", |table: DataTables| async move {
                 table
                     .eloquent(Product::query())
                     .columns(product_columns())
-                    .json()
+                    .to_json()
                     .await
             });
         });
@@ -940,7 +940,7 @@ async fn count_overrides_skip_database_counts_and_config_controls_search(
         .set_total_records(30)
         .set_filtered_records(10)
         .eloquent(Product::query())
-        .json()
+        .to_json()
         .await?
         .0;
     assert_eq!(
@@ -954,7 +954,7 @@ async fn count_overrides_skip_database_counts_and_config_controls_search(
         .whitelist(["id"])
         .skip_total_records()
         .eloquent(Product::query())
-        .json()
+        .to_json()
         .await?
         .0;
     assert_eq!((page.records_total, page.records_filtered), (3, 3));
@@ -970,7 +970,7 @@ async fn count_overrides_skip_database_counts_and_config_controls_search(
         json!({"columns":[{"data":"sku","search":{"value":"^SKU","regex":true}}]}),
     )?
     .eloquent(Product::query())
-    .json()
+    .to_json()
     .await;
     assert_eq!(regex.err().unwrap().status(), 400);
     Ok(())

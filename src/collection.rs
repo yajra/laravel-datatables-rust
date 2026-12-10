@@ -105,13 +105,13 @@ impl<T: Serialize> CollectionDataTable<T> {
                     rows: self.rows,
                     columns: self.columns,
                 }
-                .json()
+                .to_json()
             },
             kind,
         )
     }
 
-    pub fn json(self) -> laravel::Result<Json<Page<T>>> {
+    pub fn to_json(self) -> laravel::Result<Json<Page<T>>> {
         let (request, total, mut rows) = self.filter_and_order()?;
         let filtered = rows.len();
         if let Some((offset, limit)) = request.window(
@@ -138,7 +138,7 @@ impl<T: Serialize> CollectionDataTable<T> {
     /// For CSV, use collection columns backed by a shared HTML definition.
     pub fn respond(self) -> laravel::Result<Response> {
         if !self.request.csv {
-            return Ok(self.json()?.into_response());
+            return Ok(self.to_json()?.into_response());
         }
 
         let definitions: Vec<_> = self
@@ -545,7 +545,7 @@ mod tests {
                 CollectionColumn::new(|product: &Product| &product.title),
                 CollectionColumn::new(|product: &Product| &product.price),
             ])
-            .json()?;
+            .to_json()?;
         assert_eq!(page.draw, 7);
         assert_eq!(page.records_total, 3);
         assert_eq!(page.records_filtered, 1);
@@ -574,7 +574,7 @@ mod tests {
                 CollectionColumn::new(|product: &Product| &product.title),
                 CollectionColumn::new(|product: &Product| &product.price),
             ])
-            .json()?;
+            .to_json()?;
         assert_eq!(page.records_filtered, 2);
         assert_eq!(page.data[0].price, 10);
         Ok(())

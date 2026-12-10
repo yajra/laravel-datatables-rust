@@ -81,7 +81,7 @@ async fn index() -&gt; View {
 }
 
 async fn users(datatables: DataTables) -&gt; laravel::Result&lt;Json&lt;Page&lt;User&gt;&gt;&gt; {
-    datatables.eloquent(User::query()).json().await
+    datatables.eloquent(User::query()).to_json().await
 }
 
 fn main() -&gt; std::process::ExitCode {
@@ -138,15 +138,15 @@ DB_CONNECTION=sqlite DATABASE_URL=sqlite://users.sqlite \
         const demos = new Map([
             ['eloquent', {
                 description: 'SQLite searches, sorts, and pages the rows. Laravel Rust loads the resulting page as User models.',
-                example: ["datatables", "    .eloquent(User::query())", "    .json()", "    .await"].join('\n')
+                example: ["datatables", "    .eloquent(User::query())", "    .to_json()", "    .await"].join('\n')
             }],
             ['query', {
                 description: 'The query builder leaves searching, sorting, and paging to SQLite and returns the requested display rows.',
-                example: ["datatables", "    .query(db::table(\"users\"))", "    .json::<User>()", "    .await"].join('\n')
+                example: ["datatables", "    .query(db::table(\"users\"))", "    .to_json::<User>()", "    .await"].join('\n')
             }],
             ['collection', {
                 description: 'The demo loads the users into memory and passes the rows to the collection engine.',
-                example: ["datatables", "    .collection(rows)", "    .json()"].join('\n')
+                example: ["datatables", "    .collection(rows)", "    .to_json()"].join('\n')
             }]
         ]);
         const requested = new URLSearchParams(location.search).get('source');

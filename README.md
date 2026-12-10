@@ -9,14 +9,14 @@ use laravel_datatables::{CollectionColumn, Column, DataTables};
 datatables
     .eloquent(Product::query())
     .columns([Column::new("sku"), Column::new("stock")])
-    .json()
+    .to_json()
     .await
 
 // Decode SQL results into an application struct implementing FromRow and Serialize.
 datatables
     .query(db::table("products"))
     .columns([Column::new("sku"), Column::new("stock")])
-    .json::<ProductSummary>()
+    .to_json::<ProductSummary>()
     .await
 
 // Operate on application rows already in memory.
@@ -26,7 +26,7 @@ datatables
         CollectionColumn::new(|product: &Product| &product.sku),
         CollectionColumn::new(|product: &Product| &product.stock),
     ])
-    .json()
+    .to_json()
 ```
 
 Laravel Rust extracts the `datatables: DataTables` handler parameter from the request. Define columns in client table order and use `.searchable(false)` or `.orderable(false)` to restrict operations. SQL column names come from the server configuration. Collection accessors return fields implementing `Display` and `Ord`.
@@ -51,7 +51,7 @@ async fn users(datatables: DataTables) -> laravel::Result<Response> {
         .add_column("label", |user| format!("{} ({})", user.name, user.id))
         .set_row_id("id")
         .with("source", "users")
-        .json()
+        .to_json()
         .await
 }
 ```
@@ -108,7 +108,7 @@ async fn products(datatables: DataTables) -> laravel::Result<laravel::axum::resp
 }
 ```
 
-`.respond()` returns the normal JSON page. When the CSV button adds `action=csv` to the same request, the package returns a CSV attachment with all matching rows in the active order. Use `.respond::<Row>().await` for a SQL builder and `.respond()` for collections. For collection exports, build accessors with `CollectionColumn::from_column()` so the table and CSV share column definitions. `.json()` keeps an endpoint JSON-only.
+`.respond()` returns the normal JSON page. When the CSV button adds `action=csv` to the same request, the package returns a CSV attachment with all matching rows in the active order. Use `.respond::<Row>().await` for a SQL builder and `.respond()` for collections. For collection exports, build accessors with `CollectionColumn::from_column()` so the table and CSV share column definitions. `.to_json()` keeps an endpoint JSON-only.
 
 The export uses visible, exportable columns, selects values from the serialized row by `Column::data`, and uses column titles as headers. Dotted field paths and array indices are supported. SQL exports run without page bounds or count queries. CSV is buffered in memory. Native Excel, PDF, and print are outside this implementation.
 

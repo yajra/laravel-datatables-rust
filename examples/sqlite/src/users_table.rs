@@ -32,15 +32,15 @@ fn table(endpoint: impl Into<String>) -> HtmlBuilder {
 }
 
 pub(super) async fn users(datatables: DataTables) -> laravel::Result<Json<Page<User>>> {
-    datatables.eloquent(query()).json().await
+    datatables.eloquent(query()).to_json().await
 }
 
 pub(super) async fn users_query(datatables: DataTables) -> laravel::Result<Json<Page<User>>> {
-    datatables.query(db::table("users")).json::<User>().await
+    datatables.query(db::table("users")).to_json::<User>().await
 }
 
 pub(super) async fn users_collection(datatables: DataTables) -> laravel::Result<Json<Page<User>>> {
-    datatables.collection(query().get().await?).json()
+    datatables.collection(query().get().await?).to_json()
 }
 
 pub(super) fn source_name(source: Option<&str>) -> &'static str {
