@@ -6,9 +6,10 @@ use laravel::axum::{
     Json,
     response::{IntoResponse, Response},
 };
+use laravel::validation::regex::{Regex, RegexBuilder};
 use serde::Serialize;
 
-use crate::{Column, DataTables, Page, buttons::CsvExport, page_window, search_terms};
+use crate::{Column, DataTables, Page, buttons::CsvExport};
 
 type Compare<T> = dyn Fn(&T, &T) -> Ordering + Send + Sync;
 type SearchText<T> = dyn Fn(&T) -> String + Send + Sync;
@@ -26,7 +27,7 @@ impl<T: 'static> CollectionColumn<T> {
     pub fn new<V: Display + Ord + ?Sized + 'static>(field: fn(&T) -> &V) -> Self {
         Self {
             compare: Box::new(move |left, right| field(left).cmp(field(right))),
-            search_text: Box::new(move |row| field(row).to_string().to_lowercase()),
+            search_text: Box::new(move |row| field(row).to_string()),
             searchable: true,
             orderable: true,
             definition: None,
@@ -87,14 +88,48 @@ impl<T: Serialize> CollectionDataTable<T> {
         self
     }
 
+    pub fn format(self) -> crate::FormattedTable<T>
+    where
+        T: Send + 'static,
+    {
+        let kind = if self.columns.is_empty() {
+            crate::output::SourceKind::Collection
+        } else {
+            crate::output::SourceKind::TypedCollection
+        };
+        crate::FormattedTable::new(
+            self.request,
+            move |request| async move {
+                Self {
+                    request,
+                    rows: self.rows,
+                    columns: self.columns,
+                }
+                .json()
+            },
+            kind,
+        )
+    }
+
     pub fn json(self) -> laravel::Result<Json<Page<T>>> {
         let (request, total, mut rows) = self.filter_and_order()?;
         let filtered = rows.len();
-        if let Some((offset, limit)) = page_window(request.start, request.length, filtered as u64) {
+        if let Some((offset, limit)) = request.window(
+            request
+                .start
+                .saturating_sub(request.options.collection_offset),
+            filtered as u64,
+        ) {
             let offset = usize::try_from(offset).unwrap_or(usize::MAX);
             let limit = usize::try_from(limit).unwrap_or(usize::MAX);
             rows = rows.into_iter().skip(offset).take(limit).collect();
         }
+        let filtered = request.options.filtered.unwrap_or(filtered);
+        let total = if request.options.skip_total {
+            filtered
+        } else {
+            request.options.total.unwrap_or(total)
+        };
         Ok(Json(request.page(total, filtered, rows)))
     }
 
@@ -111,6 +146,11 @@ impl<T: Serialize> CollectionDataTable<T> {
             .iter()
             .filter_map(|column| column.definition.clone())
             .collect();
+        let definitions = if self.columns.is_empty() {
+            self.request.columns.clone()
+        } else {
+            definitions
+        };
         let service = CsvExport::new(&definitions)?;
         let (_, _, rows) = self.filter_and_order()?;
         service.csv(rows)
@@ -123,31 +163,84 @@ impl<T: Serialize> CollectionDataTable<T> {
             columns,
         } = self;
         let total = rows.len();
+        request.record_total(request.options.total.unwrap_or(total));
         if columns.is_empty() {
             let rows = filter_client_columns(&request, rows)?;
             return Ok((request, total, rows));
         }
-        let order = request.ordered_column(&columns, |column| column.orderable)?;
-        let terms: Vec<_> = search_terms(&request.search)
-            .map(str::to_lowercase)
+        let fields: Vec<_> = columns
+            .iter()
+            .enumerate()
+            .map(|(index, column)| {
+                let mut client = request.client_column(index);
+                if let Some(definition) = &column.definition {
+                    client.name = definition.name;
+                    client.data = definition.data;
+                }
+                (column, client)
+            })
             .collect();
-        let searchable: Vec<_> = columns.iter().filter(|column| column.searchable).collect();
-
-        if !terms.is_empty() && !searchable.is_empty() {
+        let order = request
+            .order
+            .iter()
+            .filter_map(|&(i, ascending)| {
+                let (column, client) = fields.get(i)?;
+                (column.orderable
+                    && client.orderable
+                    && request.options.config.columns.allows(client.name))
+                .then_some((*column, ascending))
+            })
+            .collect::<Vec<_>>();
+        let searchable = fields
+            .iter()
+            .filter(|(column, client)| {
+                column.searchable
+                    && client.searchable
+                    && request.options.config.columns.allows(client.name)
+            })
+            .map(|(column, client)| {
+                Ok((*column, ColumnSearch::new(client, &request.options.config)?))
+            })
+            .collect::<laravel::Result<Vec<_>>>()?;
+        let terms: Vec<_> = request
+            .terms()?
+            .into_iter()
+            .map(|term| request.options.config.search.normalize(term))
+            .collect();
+        if !searchable.is_empty()
+            && (!terms.is_empty() || searchable.iter().any(|(_, s)| s.is_some()))
+        {
             rows.retain(|row| {
                 let values: Vec<_> = searchable
                     .iter()
-                    .map(|column| (column.search_text)(row))
+                    .map(|(c, _)| (c.search_text)(row))
                     .collect();
-                terms
+                searchable
                     .iter()
-                    .all(|term| values.iter().any(|value| value.contains(term)))
+                    .zip(&values)
+                    .all(|((_, s), v)| s.as_ref().is_none_or(|s| s.matches(v)))
+                    && terms.iter().all(|term| {
+                        values.iter().any(|value| {
+                            request
+                                .options
+                                .config
+                                .search
+                                .normalize(value)
+                                .contains(term)
+                        })
+                    })
             });
         }
-        if let Some((column, ascending)) = order {
+        if !order.is_empty() {
             rows.sort_by(|left, right| {
-                let order = (column.compare)(left, right);
-                if ascending { order } else { order.reverse() }
+                order
+                    .iter()
+                    .map(|(column, asc)| {
+                        let cmp = (column.compare)(left, right);
+                        if *asc { cmp } else { cmp.reverse() }
+                    })
+                    .find(|cmp| !cmp.is_eq())
+                    .unwrap_or(Ordering::Equal)
             });
         }
 
@@ -159,26 +252,74 @@ fn filter_client_columns<T: Serialize>(
     request: &DataTables,
     rows: Vec<T>,
 ) -> laravel::Result<Vec<T>> {
-    let columns = request.client_columns();
+    let mut columns = request.client_columns();
+    if !request.columns.is_empty() {
+        columns = request
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(i, def)| {
+                let mut field = request.client_column(i);
+                field.data = def.data;
+                field.name = def.name;
+                field.searchable &= def.searchable;
+                field.orderable &= def.orderable;
+                (i, field)
+            })
+            .collect();
+    }
+    let paths = |column: &crate::ClientColumn<'_>| {
+        (
+            crate::buttons::data_path(column.data),
+            crate::buttons::data_path(column.name),
+        )
+    };
+    for column in columns.values_mut() {
+        if ![column.name, column.data]
+            .into_iter()
+            .all(|s| request.options.config.columns.allows(s))
+        {
+            column.orderable = false;
+            column.searchable = false;
+        }
+        if (column.orderable || column.searchable)
+            && !column
+                .name
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_.- \\[]".contains(c))
+        {
+            return Err(crate::DataTablesError::InvalidColumnName(column.name.into()).into_error());
+        }
+    }
     let order = request
         .order
-        .map(|(index, ascending)| {
+        .iter()
+        .filter_map(|&(index, ascending)| {
             let column = columns
                 .get(&index)
-                .filter(|column| column.orderable)
-                .ok_or_else(|| laravel::abort_with(400, "The requested column is not orderable"))?;
-            Ok::<_, laravel::Error>((crate::buttons::data_path(column.name), ascending))
+                .filter(|c| c.orderable && request.options.config.columns.allows(c.name))?;
+            Some((paths(column), ascending))
         })
-        .transpose()?;
-    let terms: Vec<_> = search_terms(&request.search)
-        .map(str::to_lowercase)
+        .collect::<Vec<_>>();
+    let terms: Vec<_> = request
+        .terms()?
+        .into_iter()
+        .map(|term| request.options.config.search.normalize(term))
         .collect();
-    let searchable: Vec<_> = columns
+    let searchable = columns
         .values()
-        .filter(|column| column.searchable)
-        .map(|column| crate::buttons::data_path(column.name))
-        .collect();
-    if order.is_none() && (terms.is_empty() || searchable.is_empty()) {
+        .filter(|column| column.searchable && request.options.config.columns.allows(column.name))
+        .map(|column| {
+            Ok((
+                paths(column),
+                ColumnSearch::new(column, &request.options.config)?,
+            ))
+        })
+        .collect::<laravel::Result<Vec<_>>>()?;
+    if order.is_empty()
+        && (searchable.is_empty()
+            || (terms.is_empty() && searchable.iter().all(|(_, s)| s.is_none())))
+    {
         return Ok(rows);
     }
 
@@ -189,73 +330,171 @@ fn filter_client_columns<T: Serialize>(
         let value = data
             .get("row")
             .ok_or_else(|| laravel::abort_with(500, "Could not serialize a collection row"))?;
-        let field = |path: &[String]| {
+        let lookup = |path: &[String]| {
             path.iter()
                 .try_fold(value, |value, part| {
                     if value.is_array() {
                         part.parse::<usize>()
                             .ok()
                             .and_then(|index| value.get(index))
+                    } else if let Some(value) = value.get(part) {
+                        Some(value)
                     } else {
-                        value.get(part)
+                        part.parse::<usize>()
+                            .ok()
+                            .and_then(|i| value.as_object()?.values().nth(i))
                     }
                 })
                 .filter(|value| !value.is_null())
         };
+        let field =
+            |paths: &(Vec<String>, Vec<String>)| lookup(&paths.0).or_else(|| lookup(&paths.1));
         let values: Vec<_> = searchable
             .iter()
-            .filter_map(|path| field(path))
-            .map(|value| {
-                value
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| value.to_string())
-                    .to_lowercase()
+            .map(|(path, _)| {
+                field(path)
+                    .map(|value| {
+                        value
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| value.to_string())
+                    })
+                    .unwrap_or_default()
             })
             .collect();
-        if !searchable.is_empty()
-            && !terms
-                .iter()
-                .all(|term| values.iter().any(|value| value.contains(term)))
+        if searchable
+            .iter()
+            .zip(&values)
+            .any(|((_, search), value)| search.as_ref().is_some_and(|s| !s.matches(value)))
+            || !searchable.is_empty()
+                && !terms.iter().all(|term| {
+                    values.iter().any(|value| {
+                        request
+                            .options
+                            .config
+                            .search
+                            .normalize(value)
+                            .contains(term)
+                    })
+                })
         {
             continue;
         }
-        let key = order
-            .as_ref()
-            .and_then(|(path, _)| field(path))
-            .map(|value| {
-                (
-                    value
-                        .as_i64()
-                        .map(i128::from)
-                        .or_else(|| value.as_u64().map(i128::from)),
-                    value.as_f64(),
-                    value
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| value.to_string()),
-                )
-            });
-        matched.push((key, row));
+        let keys: Vec<_> = order
+            .iter()
+            .map(|(path, _)| {
+                field(path).map(|value| {
+                    (
+                        value
+                            .as_i64()
+                            .map(i128::from)
+                            .or_else(|| value.as_u64().map(i128::from))
+                            .or_else(|| value.as_str()?.parse::<i128>().ok()),
+                        value.as_f64().or_else(|| {
+                            value
+                                .as_str()?
+                                .parse::<f64>()
+                                .ok()
+                                .filter(|n| n.is_finite())
+                        }),
+                        value
+                            .as_str()
+                            .map(|s| request.options.config.search.normalize(s))
+                            .unwrap_or_else(|| value.to_string()),
+                    )
+                })
+            })
+            .collect();
+        matched.push((keys, row));
     }
-    if let Some((_, ascending)) = order {
+    if !order.is_empty() {
         matched.sort_by(|(left, _), (right, _)| {
-            let comparison = match (left, right) {
-                (Some((Some(left), _, _)), Some((Some(right), _, _))) => left.cmp(right),
-                (Some((_, Some(left), _)), Some((_, Some(right), _))) => left.total_cmp(right),
-                (Some((_, Some(_), _)), Some((_, None, _))) => Ordering::Less,
-                (Some((_, None, _)), Some((_, Some(_), _))) => Ordering::Greater,
-                (Some((_, _, left)), Some((_, _, right))) => left.cmp(right),
-                _ => left.is_some().cmp(&right.is_some()),
-            };
-            if ascending {
-                comparison
-            } else {
-                comparison.reverse()
+            for ((left, right), (_, ascending)) in left.iter().zip(right).zip(&order) {
+                let comparison = match (left, right) {
+                    (Some((Some(left), _, _)), Some((Some(right), _, _))) => left.cmp(right),
+                    (Some((_, Some(left), _)), Some((_, Some(right), _))) => left.total_cmp(right),
+                    (Some((_, Some(_), _)), Some((_, None, _))) => Ordering::Less,
+                    (Some((_, None, _)), Some((_, Some(_), _))) => Ordering::Greater,
+                    (Some((_, _, left)), Some((_, _, right))) => natural_cmp(left, right),
+                    _ => left.is_some().cmp(&right.is_some()),
+                };
+                if !comparison.is_eq() {
+                    return if *ascending {
+                        comparison
+                    } else {
+                        comparison.reverse()
+                    };
+                }
             }
+            Ordering::Equal
         });
     }
     Ok(matched.into_iter().map(|(_, row)| row).collect())
+}
+
+/// Compare digit runs by magnitude without converting them to a fixed-width integer.
+fn natural_cmp(mut left: &str, mut right: &str) -> Ordering {
+    while !left.is_empty() && !right.is_empty() {
+        if left.as_bytes()[0].is_ascii_digit() && right.as_bytes()[0].is_ascii_digit() {
+            let l = left.bytes().take_while(u8::is_ascii_digit).count();
+            let r = right.bytes().take_while(u8::is_ascii_digit).count();
+            let a = left[..l].trim_start_matches('0');
+            let b = right[..r].trim_start_matches('0');
+            let cmp = a.len().cmp(&b.len()).then_with(|| a.cmp(b));
+            if !cmp.is_eq() {
+                return cmp;
+            }
+            left = &left[l..];
+            right = &right[r..];
+        } else {
+            let a = left.chars().next().unwrap();
+            let b = right.chars().next().unwrap();
+            if a != b {
+                return a.cmp(&b);
+            }
+            left = &left[a.len_utf8()..];
+            right = &right[b.len_utf8()..];
+        }
+    }
+    left.len().cmp(&right.len())
+}
+
+enum ColumnSearch {
+    Text(String, bool),
+    Regex(Option<Regex>),
+}
+
+impl ColumnSearch {
+    fn new(
+        column: &crate::ClientColumn<'_>,
+        config: &crate::DataTablesConfig,
+    ) -> laravel::Result<Option<Self>> {
+        if column.keyword.is_empty() {
+            return Ok(None);
+        }
+        if column.regex {
+            let regex = RegexBuilder::new(column.keyword)
+                .case_insensitive(config.search.case_insensitive)
+                .build()
+                .ok();
+            Ok(Some(Self::Regex(regex)))
+        } else {
+            Ok(Some(Self::Text(
+                config.search.normalize(column.keyword),
+                config.search.case_insensitive,
+            )))
+        }
+    }
+
+    fn matches(&self, value: &str) -> bool {
+        match self {
+            Self::Text(text, true) => value.to_lowercase().contains(text),
+            Self::Text(text, false) => value.contains(text),
+            Self::Regex(regex) => regex
+                .as_ref()
+                .is_some_and(|pattern| pattern.is_match(value)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -292,11 +531,13 @@ mod tests {
             start: 0,
             length: 1,
             search: "3 HAT".into(),
-            order: Some((1, true)),
+            order: vec![(1, true)],
             csv: false,
             draw_requested: false,
             parameters: Default::default(),
             columns: Vec::new(),
+            options: Default::default(),
+            original_input: None,
         };
         let Json(page) = request
             .collection(products())
@@ -319,11 +560,13 @@ mod tests {
             start: -1,
             length: 1,
             search: "red".into(),
-            order: Some((1, false)),
+            order: vec![(1, false)],
             csv: false,
             draw_requested: false,
             parameters: Default::default(),
             columns: Vec::new(),
+            options: Default::default(),
+            original_input: None,
         };
         let Json(page) = request
             .collection(products())

@@ -162,6 +162,7 @@ async fn demo_options_include_client_column_definitions(app: Application) {
         .assert_json_path("columns.1.searchable", true)
         .assert_json_path("columns.1.orderable", true)
         .assert_json_path("columns.1.render.0", "text")
+        .assert_json_path("orderMulti", true)
         .assert_json_path("pageLength", 25);
 
     app.get("/")
@@ -767,4 +768,239 @@ async fn editor_rejects_invalid_form_actions_and_duplicate_fields(app: Applicati
             "error",
             "Editor submission exceeds the body limit or could not be read",
         );
+}
+
+#[laravel::test(app = products_app)]
+async fn a_draw_combines_column_filters_and_secondary_ordering(
+    app: Application,
+) -> laravel::Result<()> {
+    db::query!("CREATE TABLE products (id INTEGER PRIMARY KEY, sku TEXT, stock INTEGER)")
+        .statement()
+        .await?;
+    db::query!("INSERT INTO products VALUES (1,'AX2',5),(2,'AX2',3),(3,'AX1',8),(4,'BX1',1)")
+        .statement()
+        .await?;
+    let params = "?draw=6&start=1&length=1&columns[0][data]=sku&columns[0][search][value]=A&columns[1][data]=stock&order[0][column]=0&order[0][dir]=asc&order[1][column]=1&order[1][dir]=asc";
+    for endpoint in ["/products/query", "/products/model"] {
+        app.get(format!("{endpoint}{params}"))
+            .await
+            .assert_ok()
+            .assert_json_path("recordsTotal", 4)
+            .assert_json_path("recordsFiltered", 3)
+            .assert_json_path("data.0.id", 2);
+    }
+    Ok(())
+}
+
+#[laravel::test(app = products_app)]
+async fn formatted_sql_uses_typed_callbacks_and_preserves_the_original_model(
+    _app: Application,
+) -> laravel::Result<()> {
+    db::query!("CREATE TABLE products (id INTEGER PRIMARY KEY, sku TEXT, stock INTEGER)")
+        .statement()
+        .await?;
+    db::query!("INSERT INTO products VALUES (1,'A&B',1),(2,'Z',4)")
+        .statement()
+        .await?;
+    let request = || {
+        DataTables::from_input(
+            json!({"draw": 5, "start":0, "length":1, "columns":[{"data":"label","search":{"value":"A"}},{"data":"action"}], "order":[{"column":0,"dir":"asc"}]}),
+        )
+    };
+    let output = request()?
+        .set_total_records(100)
+        .eloquent(Product::query())
+        .filter_column("label", |s| db::col("sku").contains(s))
+        .order_column("label", |q, dir| q.order_by(db::col("sku").order(dir)))
+        .format()
+        .add_index_column()
+        .add_column_at("label", |row| row.sku.clone(), Some(1))
+        .add_column("action", |_| "<b>Edit</b>")
+        .edit_column("details.stock", |row| row.stock)
+        .set_row_id("id")
+        .set_row_class_using(|_| "active")
+        .set_row_data([("source", "products")])
+        .add_row_attr("title", |row| row.sku.clone())
+        .remove_column(["stock"])
+        .with("currency", "PHP")
+        .to_array()
+        .await?;
+    assert_eq!(output.get("recordsTotal"), Some(&json!(100)));
+    assert_eq!(output.get("recordsFiltered"), Some(&json!(1)));
+    let row = &output.get("data").unwrap()[0];
+    assert_eq!(row["sku"], "A&amp;B");
+    assert_eq!(row["action"], "<b>Edit</b>");
+    assert_eq!(row["label"], "A&amp;B");
+    assert_eq!(row["DT_RowIndex"], 1);
+    assert_eq!(row["DT_RowId"], 1);
+    assert_eq!(row["DT_RowClass"], "active");
+    assert_eq!(row["DT_RowAttr"]["title"], "A&amp;B");
+    assert_eq!(row["DT_RowData"]["source"], "products");
+    assert_eq!(row["details"]["stock"], 1);
+    assert!(row.get("stock").is_none());
+    assert_eq!(output.get("currency"), Some(&json!("PHP")));
+    let output = request()?
+        .query(db::table("products"))
+        .filter(|q| q.filter(db::col("stock").gt(2)), false)
+        .format::<Product>()
+        .add_column("label", |row| if row.stock > 1 { "high" } else { "low" })
+        .only(["label"])
+        .to_array()
+        .await?;
+    assert_eq!(output.get("data"), Some(&json!([{"label":"high"}])));
+    Ok(())
+}
+
+#[laravel::test(app = products_app)]
+async fn collection_formats_before_regex_search_and_natural_order(
+    _app: Application,
+) -> laravel::Result<()> {
+    let input = json!({"start":0,"length":-1,"columns":[{"data":"label","search":{"regex":true,"value":"^item[0-9]+$"}},{"data":"id"}],"order":[{"column":0,"dir":"asc"},{"column":1,"dir":"desc"}]});
+    let output = DataTables::from_input(input)?
+        .configure(|c| c.max_length = Some(2))
+        .of(
+            vec![("item20", 1), ("Item2", 3), ("Item2", 4), ("other", 5)]
+                .into_iter()
+                .map(|(label, id)| json!({"source":label,"id":id}))
+                .collect::<Vec<_>>(),
+        )
+        .add_column("label", |r| r["source"].clone())
+        .add_index_column()
+        .remove_column(["source"])
+        .to_array()
+        .await?;
+    assert_eq!(output.get("recordsFiltered"), Some(&json!(3)));
+    let rows = output.get("data").unwrap().as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["id"], 4);
+    assert_eq!(rows[1]["id"], 3);
+    assert_eq!(rows[0]["DT_RowIndex"], 1);
+    Ok(())
+}
+
+fn post_draw_app() -> Application {
+    sqlite_test_app(Application::configure().with_routing(|routing, _| {
+        routing.api_prefix("").api(|routes| {
+            routes.post("/draw", |mut request: laravel::http::Request| async move {
+                DataTables::from_http(&mut request)
+                    .await?
+                    .of(vec![json!({"id":1,"sku":"A"}), json!({"id":2,"sku":"B"})])
+                    .only(["sku"])
+                    .make(false)
+                    .await
+            });
+        });
+    }))
+}
+#[laravel::test(app = post_draw_app)]
+async fn post_draw_reads_json_and_form_with_body_precedence(app: Application) {
+    app.post("/draw?draw=1").json(json!({"draw":3,"start":0,"length":1,"columns":[{"data":"sku","search":{"value":"B"}}]}))
+        .await.assert_ok().assert_json_path("draw",3).assert_json_path("recordsFiltered",1).assert_json_path("data.0.0","B");
+    app.post("/draw?draw=1")
+        .form([
+            ("draw", "4"),
+            ("columns[0][data]", "sku"),
+            ("columns[0][search][value]", "B"),
+        ])
+        .await
+        .assert_ok()
+        .assert_json_path("draw", 4)
+        .assert_json_path("data.0.0", "B");
+}
+
+#[laravel::test(app = products_app)]
+async fn count_overrides_skip_database_counts_and_config_controls_search(
+    _app: Application,
+) -> laravel::Result<()> {
+    db::query!("CREATE TABLE products (id INTEGER PRIMARY KEY, sku TEXT, stock INTEGER)")
+        .statement()
+        .await?;
+    db::query!("INSERT INTO products VALUES (1,'sku-1',8),(2,'SKU-2',1),(3,'Xsku',8)")
+        .statement()
+        .await?;
+    let queries = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&queries);
+    db::listen(move |query| {
+        captured
+            .lock()
+            .unwrap()
+            .push(query.sql.to_ascii_lowercase())
+    });
+    let request = || {
+        DataTables::from_input(
+            json!({"start":0,"length":-1,"columns":[{"data":"sku"}], "search":{"value":"sku"}}),
+        )
+    };
+    let page = request()?
+        .configure(|c| {
+            c.search.case_insensitive = false;
+            c.max_length = Some(1);
+        })
+        .starts_with_search(true)
+        .set_total_records(30)
+        .set_filtered_records(10)
+        .eloquent(Product::query())
+        .json()
+        .await?
+        .0;
+    assert_eq!(
+        (page.records_total, page.records_filtered, page.data.len()),
+        (30, 10, 1)
+    );
+    assert_eq!(page.data[0].id, 1);
+    assert_eq!(queries.lock().unwrap().len(), 1);
+    queries.lock().unwrap().clear();
+    let page = request()?
+        .whitelist(["id"])
+        .skip_total_records()
+        .eloquent(Product::query())
+        .json()
+        .await?
+        .0;
+    assert_eq!((page.records_total, page.records_filtered), (3, 3));
+    assert_eq!(queries.lock().unwrap().len(), 2);
+    let short = request()?
+        .min_search_length(5)
+        .configure(|c| c.error = Some("Enter a longer SKU".into()))
+        .of(Product::query())
+        .to_array()
+        .await?;
+    assert_eq!(short.get("error"), Some(&json!("Enter a longer SKU")));
+    let regex = DataTables::from_input(
+        json!({"columns":[{"data":"sku","search":{"value":"^SKU","regex":true}}]}),
+    )?
+    .eloquent(Product::query())
+    .json()
+    .await;
+    assert_eq!(regex.err().unwrap().status(), 400);
+    Ok(())
+}
+
+#[laravel::test(app = products_app)]
+async fn formatted_rows_keep_column_positions_and_row_variables(
+    _app: Application,
+) -> laravel::Result<()> {
+    let response = DataTables::from_input(json!({}))?
+        .configure(|c| {
+            c.json.header.push(("x-table".into(), "products".into()));
+            c.json.options = laravel_datatables::JSON_PRETTY_PRINT;
+        })
+        .of(vec![
+            json!({"id":7,"sku":"<b>A</b>","details":{"stock":2,"hidden":"x"}}),
+        ])
+        .add_column_at("currency", |_| "PHP", Some(1))
+        .only(["sku", "currency", "details.stock"])
+        .set_row_id("id")
+        .set_row_class("product")
+        .escape_columns(["sku"])
+        .make(false)
+        .await?;
+    assert_eq!(response.headers()["x-table"], "products");
+    let body = laravel::axum::body::to_bytes(response.into_body(), 8192).await?;
+    let body = std::str::from_utf8(&body)?;
+    assert!(body.contains("\n  "));
+    assert!(body.contains("\"0\": \"&lt;b&gt;A&lt;/b&gt;\""));
+    assert!(body.contains("\"DT_RowId\": 7"));
+    assert!(!body.contains("hidden"));
+    Ok(())
 }

@@ -14,6 +14,10 @@ pub const SCRIPT: &str = include_str!("../public/datatables.js");
 pub struct DataTablesServiceProvider;
 
 impl laravel::foundation::ServiceProvider for DataTablesServiceProvider {
+    fn config(&self, config: &mut laravel::config::Config, env: &laravel::config::Env) {
+        config.discover(env!("CARGO_CRATE_NAME"), env);
+    }
+
     fn register(&self, app: &mut laravel::container::Registrar) {
         app.routing()
             .assets("datatables", laravel::embed!("public"));
@@ -143,6 +147,12 @@ impl HtmlBuilder {
         self
     }
 
+    /// Allow the user to Shift-click additional column headings to extend the sort.
+    pub fn order_multi(mut self, enabled: bool) -> Self {
+        self.order_multi = enabled;
+        self
+    }
+
     pub fn order_by(mut self, index: usize, direction: Direction) -> Self {
         self.order = vec![(index, direction)];
         self
@@ -187,7 +197,7 @@ impl HtmlBuilder {
     }
 }
 
-pub(super) fn escape_html(text: &str) -> String {
+pub fn escape_html(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for character in text.chars() {
         match character {

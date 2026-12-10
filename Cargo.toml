@@ -14,6 +14,12 @@ resolver = "3"
 [workspace.dependencies]
 laravel = { package = "laravel-rust", version = "=0.1.4", default-features = false }
 
+[features]
+default = ["sqlite"]
+sqlite = ["laravel/database-sqlite"]
+postgres = ["laravel/database-postgres"]
+mysql = ["laravel/database-mysql"]
+
 [dependencies]
-laravel = { workspace = true, features = ["database-sqlite"] }
+laravel = { workspace = true, features = ["database"] }
 serde = { version = "1", features = ["derive"] }

@@ -26,6 +26,7 @@ fn table(endpoint: impl Into<String>) -> HtmlBuilder {
             Column::new("name").render_text(),
         ])
         .order_by(0, Direction::Asc)
+        .order_multi(true)
         .page_length(25)
         .paging_type("simple_numbers")
 }

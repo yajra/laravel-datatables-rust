@@ -3,26 +3,105 @@ use laravel::{
         Json,
         response::{IntoResponse, Response},
     },
-    db::{Builder, FromRow, col},
+    db::{Builder, Condition, Direction, FromRow, col},
     model::Model,
 };
 use serde::Serialize;
 
-use crate::{Column, DataTables, Page, buttons::CsvExport, page_window, search_terms};
+use crate::{Column, DataTables, Page, buttons::CsvExport};
 
-pub struct QueryDataTable<M> {
-    request: DataTables,
-    query: Builder<M>,
+pub struct QueryEngine;
+pub struct ModelEngine;
+pub type QueryDataTable<M> = DatabaseTable<M, QueryEngine>;
+pub type EloquentDataTable<M> = DatabaseTable<M, ModelEngine>;
+
+type FilterColumn = Box<dyn Fn(&str) -> Condition + Send + Sync>;
+type OrderColumn<M> = Box<dyn Fn(Builder<M>, Direction) -> Builder<M> + Send + Sync>;
+type Modify<M> = Box<dyn FnOnce(Builder<M>) -> Builder<M> + Send>;
+
+struct Callbacks<M> {
+    filters: std::collections::HashMap<String, FilterColumn>,
+    orders: std::collections::HashMap<String, OrderColumn<M>>,
+    filter: Option<Modify<M>>,
+    order: Option<Modify<M>>,
 }
 
-impl<M> QueryDataTable<M> {
+pub struct DatabaseTable<M, E> {
+    request: DataTables,
+    query: Builder<M>,
+    callbacks: Callbacks<M>,
+    engine: std::marker::PhantomData<E>,
+}
+impl<M, E> DatabaseTable<M, E> {
     pub(crate) fn new(request: DataTables, query: Builder<M>) -> Self {
-        Self { request, query }
+        Self {
+            request,
+            query,
+            callbacks: Callbacks {
+                filters: Default::default(),
+                orders: Default::default(),
+                filter: None,
+                order: None,
+            },
+            engine: Default::default(),
+        }
     }
-
     pub fn columns(mut self, columns: impl IntoIterator<Item = Column>) -> Self {
         self.request.columns = columns.into_iter().collect();
         self
+    }
+    pub fn query(&self) -> &Builder<M> {
+        &self.query
+    }
+    pub fn filter_column(
+        mut self,
+        name: impl Into<String>,
+        filter: impl Fn(&str) -> Condition + Send + Sync + 'static,
+    ) -> Self {
+        self.callbacks.filters.insert(name.into(), Box::new(filter));
+        self
+    }
+    pub fn order_column(
+        mut self,
+        name: impl Into<String>,
+        order: impl Fn(Builder<M>, Direction) -> Builder<M> + Send + Sync + 'static,
+    ) -> Self {
+        self.callbacks.orders.insert(name.into(), Box::new(order));
+        self
+    }
+    pub fn filter(
+        mut self,
+        filter: impl FnOnce(Builder<M>) -> Builder<M> + Send + 'static,
+        global_search: bool,
+    ) -> Self {
+        self.callbacks.filter = Some(Box::new(filter));
+        self.request.options.skip_auto_filter = !global_search;
+        self
+    }
+    pub fn order(mut self, order: impl FnOnce(Builder<M>) -> Builder<M> + Send + 'static) -> Self {
+        self.callbacks.order = Some(Box::new(order));
+        self
+    }
+}
+impl<M> QueryDataTable<M> {
+    /// Format computed columns, row attributes, or extra response data for a typed SQL result.
+    pub fn format<T: FromRow + Serialize + Send + 'static>(self) -> crate::FormattedTable<T>
+    where
+        M: Send + 'static,
+    {
+        crate::FormattedTable::new(
+            self.request,
+            move |request| {
+                Self {
+                    request,
+                    query: self.query,
+                    callbacks: self.callbacks,
+                    engine: Default::default(),
+                }
+                .json::<T>()
+            },
+            crate::output::SourceKind::Database,
+        )
     }
 
     /// Return the requested JSON page or CSV attachment.
@@ -32,36 +111,38 @@ impl<M> QueryDataTable<M> {
         }
 
         let service = CsvExport::new(&self.request.columns)?;
-        let (query, _) = filter_and_order(&self.request, self.query, &self.request.columns)?;
+        let (query, _) =
+            filter_and_order(&self.request, self.query, self.callbacks, |_| true, "id")?;
         service.csv(query.into_query().select_as::<T>().await?)
     }
 
     /// Decode the requested page into a struct supplied by the caller.
     pub async fn json<T: FromRow + Serialize>(self) -> laravel::Result<Json<Page<T>>> {
         let (query, total, filtered) =
-            paginate(&self.request, self.query, &self.request.columns).await?;
+            paginate(&self.request, self.query, self.callbacks, |_| true, "id").await?;
         let rows = query.into_query().select_as::<T>().await?;
         Ok(Json(self.request.page(total, filtered, rows)))
     }
 }
 
-pub struct EloquentDataTable<M> {
-    request: DataTables,
-    query: Builder<M>,
-}
-
-impl<M> EloquentDataTable<M> {
-    pub(crate) fn new(request: DataTables, query: Builder<M>) -> Self {
-        Self { request, query }
-    }
-
-    pub fn columns(mut self, columns: impl IntoIterator<Item = Column>) -> Self {
-        self.request.columns = columns.into_iter().collect();
-        self
-    }
-}
-
 impl<M: Model + Serialize> EloquentDataTable<M> {
+    /// Format the model rows after the database has selected the page.
+    pub fn format(self) -> crate::FormattedTable<M> {
+        crate::FormattedTable::new(
+            self.request,
+            move |request| {
+                Self {
+                    request,
+                    query: self.query,
+                    callbacks: self.callbacks,
+                    engine: Default::default(),
+                }
+                .json()
+            },
+            crate::output::SourceKind::Database,
+        )
+    }
+
     /// Return the requested JSON page or CSV attachment.
     pub async fn respond(self) -> laravel::Result<Response> {
         if !self.request.csv {
@@ -69,14 +150,26 @@ impl<M: Model + Serialize> EloquentDataTable<M> {
         }
 
         let service = CsvExport::new(&self.request.columns)?;
-        let (query, _) = filter_and_order(&self.request, self.query, &self.request.columns)?;
+        let (query, _) = filter_and_order(
+            &self.request,
+            self.query,
+            self.callbacks,
+            model_column::<M>,
+            M::META.key.name(),
+        )?;
         service.csv(query.get().await?)
     }
 
     /// Fetch the requested page as models, applying the builder's eager loading.
     pub async fn json(self) -> laravel::Result<Json<Page<M>>> {
-        let (query, total, filtered) =
-            paginate(&self.request, self.query, &self.request.columns).await?;
+        let (query, total, filtered) = paginate(
+            &self.request,
+            self.query,
+            self.callbacks,
+            model_column::<M>,
+            M::META.key.name(),
+        )
+        .await?;
         let rows = query.get().await?;
         Ok(Json(self.request.page(total, filtered, rows)))
     }
@@ -85,16 +178,29 @@ impl<M: Model + Serialize> EloquentDataTable<M> {
 async fn paginate<M>(
     request: &DataTables,
     query: Builder<M>,
-    columns: &[Column],
+    callbacks: Callbacks<M>,
+    known: impl Fn(&str) -> bool,
+    primary_key: &str,
 ) -> laravel::Result<(Builder<M>, usize, usize)> {
-    let (mut filtered_query, has_filter) = filter_and_order(request, query.clone(), columns)?;
-    let total = query.count().await?;
-    let filtered = if has_filter {
-        filtered_query.count().await?
+    let total = match (request.options.total, request.options.skip_total) {
+        (Some(count), _) => count as u64,
+        (None, true) => 0,
+        (None, false) => query.count().await?,
+    };
+    request.record_total(total.try_into()?);
+    let (mut filtered_query, has_filter) =
+        filter_and_order(request, query.clone(), callbacks, known, primary_key)?;
+    let filtered = match request.options.filtered {
+        Some(count) => count as u64,
+        None if has_filter || request.options.skip_total => filtered_query.count().await?,
+        None => total,
+    };
+    let total = if request.options.skip_total {
+        filtered
     } else {
         total
     };
-    if let Some((offset, limit)) = page_window(request.start, request.length, filtered) {
+    if let Some((offset, limit)) = request.window(request.start, filtered) {
         filtered_query = filtered_query.offset(offset).limit(limit);
     }
 
@@ -104,59 +210,115 @@ async fn paginate<M>(
 fn filter_and_order<M>(
     request: &DataTables,
     mut query: Builder<M>,
-    columns: &[Column],
+    callbacks: Callbacks<M>,
+    known: impl Fn(&str) -> bool,
+    primary_key: &str,
 ) -> laravel::Result<(Builder<M>, bool)> {
-    let client_columns = if columns.is_empty() {
-        request.client_columns()
-    } else {
-        Default::default()
-    };
-    let mut searchable: Vec<_> = columns
-        .iter()
-        .filter(|column| column.searchable)
-        .map(|column| column.name)
-        .collect();
-    let order = if columns.is_empty() {
-        for column in client_columns.values().filter(|column| column.searchable) {
-            searchable.push(sql_identifier(column.name)?);
-        }
-        request
-            .order
-            .map(|(index, ascending)| {
-                let column = client_columns
-                    .get(&index)
-                    .filter(|column| column.orderable)
-                    .ok_or_else(|| {
-                        laravel::abort_with(400, "The requested column is not orderable")
-                    })?;
-                Ok::<_, laravel::Error>((sql_identifier(column.name)?, ascending))
+    let columns = &request.columns;
+    let mut fields = request.client_columns();
+    if !columns.is_empty() {
+        fields = columns
+            .iter()
+            .enumerate()
+            .map(|(i, column)| {
+                let mut field = request.client_column(i);
+                field.name = column.name;
+                field.searchable &= column.searchable;
+                field.orderable &= column.orderable;
+                (i, field)
             })
-            .transpose()?
-    } else {
-        request
-            .ordered_column(columns, |column| column.orderable)?
-            .map(|(column, ascending)| (column.name, ascending))
-    };
+            .collect();
+    }
+    for field in fields.values_mut() {
+        if field.name.parse::<usize>().is_ok() {
+            field.name = primary_key;
+        }
+        if field.searchable || field.orderable {
+            sql_identifier(field.name)?;
+        }
+        let allowed = request.options.config.columns.allows(field.name);
+        let real = (!columns.is_empty() || known(field.name))
+            && !request.options.computed.iter().any(|s| s == field.name);
+        field.searchable &= allowed && (real || callbacks.filters.contains_key(field.name));
+        field.orderable &= allowed && (real || callbacks.orders.contains_key(field.name));
+    }
+
+    let searchable: Vec<_> = fields.values().filter(|field| field.searchable).collect();
     let mut filtered_query = false;
-    for term in search_terms(&request.search) {
+    let condition_for = |field: &str, term: &str| {
+        if let Some(filter) = callbacks.filters.get(field) {
+            return filter(term);
+        }
+        let pattern = request.options.config.search.pattern(term);
+        if request.options.config.search.case_insensitive {
+            col(field).like(pattern)
+        } else {
+            col(field).like_case_sensitive(pattern)
+        }
+    };
+    for term in request.terms()? {
         let condition = searchable
             .iter()
-            .map(|name| col(name).contains(term))
+            .map(|field| condition_for(field.name, term))
             .reduce(|left, right| left | right);
         if let Some(condition) = condition {
             query = query.filter(condition);
             filtered_query = true;
         }
     }
-    if let Some((column, ascending)) = order {
-        let column = col(column);
-        query = query.unordered().order_by(if ascending {
-            column.asc()
-        } else {
-            column.desc()
-        });
+    for field in searchable {
+        if !field.keyword.is_empty() {
+            if field.regex && !callbacks.filters.contains_key(field.name) {
+                return Err(crate::DataTablesError::RegexNotSupported.into_error());
+            }
+            query = query.filter(condition_for(field.name, field.keyword));
+            filtered_query = true;
+        }
+    }
+
+    if let Some(filter) = callbacks.filter {
+        query = filter(query);
+        filtered_query = true;
+    }
+    if let Some(order) = callbacks.order {
+        return Ok((order(query.unordered()), filtered_query));
+    }
+    let mut ordered = false;
+    for &(index, ascending) in &request.order {
+        if let Some(field) = fields.get(&index).filter(|field| field.orderable) {
+            if !ordered {
+                query = query.unordered();
+                ordered = true;
+            }
+            if let Some(order) = callbacks.orders.get(field.name) {
+                query = order(
+                    query,
+                    if ascending {
+                        Direction::Asc
+                    } else {
+                        Direction::Desc
+                    },
+                );
+                continue;
+            }
+            let column = col(field.name);
+            query = query.order_by(if ascending {
+                column.asc()
+            } else {
+                column.desc()
+            });
+        }
     }
     Ok((query, filtered_query))
+}
+
+fn model_column<M: Model>(name: &str) -> bool {
+    let field = match name.split_once('.') {
+        Some((table, field)) if table == M::META.table => field,
+        Some(_) => return false,
+        None => name,
+    };
+    M::META.columns.iter().any(|column| column.name == field)
 }
 
 fn sql_identifier(name: &str) -> laravel::Result<&str> {
@@ -169,6 +331,6 @@ fn sql_identifier(name: &str) -> laravel::Result<&str> {
     }) {
         Ok(name)
     } else {
-        Err(laravel::abort_with(400, "Invalid column name"))
+        Err(crate::DataTablesError::InvalidColumnName(name.to_owned()).into_error())
     }
 }

@@ -35,6 +35,46 @@ The SQL paths count, filter, sort, and paginate in the database. Pass builders b
 
 The response is a `Page<T>` containing the selected model or row type. Its JSON preserves the row's serialized values. The demo renders text fields with `DataTable.render.text()`.
 
+## Server-side features
+
+A draw can combine global search, individual column searches, and multiple sort keys. Eloquent and query tables apply them in SQL before pagination. Collections support regex column searches and natural ordering of text such as `Item2` and `Item10`. The draw uses the client’s searchable and orderable flags. Server column definitions and the configured column lists can restrict them further.
+
+Use `of` when the response needs computed columns or row metadata. It accepts a model builder or a vector. The closure receives the original row.
+
+```rust
+use laravel::axum::response::Response;
+use laravel_datatables::DataTables;
+
+async fn users(datatables: DataTables) -> laravel::Result<Response> {
+    datatables.of(User::query())
+        .add_index_column()
+        .add_column("label", |user| format!("{} ({})", user.name, user.id))
+        .set_row_id("id")
+        .with("source", "users")
+        .json()
+        .await
+}
+```
+
+| Capability | API |
+| --- | --- |
+| Shape rows | `add_column_at`, `edit_column`, `remove_column`, `only`, `add_index_column` |
+| Render HTML | Formatted responses escape strings by default and allow HTML in `action`. Use `raw_columns`, `merge_raw_columns`, or `escape_columns` for other fields. |
+| Set DataTables row metadata | `set_row_id`, `set_row_class`, their `_using` variants, `set_row_data`, `set_row_attr`, `add_row_data`, `add_row_attr` |
+| Customize SQL | Call `filter_column`, `order_column`, `filter`, or `order` on `datatables.eloquent(query)` or `datatables.query(query)`. Follow with `.format()` for models or `.format::<Product>()` for a typed SQL result to customize its output. |
+| Control search and paging | Before choosing the source, call `smart`, `starts_with_search`, `set_multi_term`, `min_search_length`, `skip_auto_filter`, `skip_paging`, or `ignore_max_length`. Collections also accept `set_offset` for already-offset data. |
+| Supply known counts | `set_total_records`, `set_filtered_records`, and `skip_total_records` avoid the corresponding count queries. |
+| Return positional rows or read the response in Rust | Use `make(false)` or `to_array()` on the formatted table. |
+| Accept a POST draw | Use `DataTables::from_http(&mut request).await?` with a Laravel HTTP request for JSON or form data. Use `from_input` for a nested input fixture in a test. |
+
+Register `DataTablesServiceProvider` to configure application defaults through `config.section_mut::<DataTablesConfig>()`. The section includes `search`, `columns`, `max_length`, `index_column`, `error`, and `json`. For example, set `max_length = Some(100)` to cap an unbounded draw. Formatted responses support `DATATABLES_ERROR`, extra JSON headers, and pretty printing. Use the typed response with the demo’s text renderer or Editor when a client needs original field values.
+
+The model engine recognizes model columns automatically. A plain SQL builder continues to accept validated JS column names by default. Use `datatables.whitelist(["id", "sku"])` for a fixed allowlist. Both engines exclude `password` and `remember_token` from search and ordering by default. For regex column searches against SQL, supply a database-specific `filter_column` callback.
+
+SQLite is the default Cargo feature. Applications can select `postgres` or `mysql` with `default-features = false`.
+
+The comparison baseline is [Rivervo’s 0.3.0 community port](https://github.com/rivervo/laravel-datatables/tree/v0.3.0). Its plain SQL engine requires an explicit column list. This package also supports the PHP workflow that resolves columns from JavaScript. Automatic relationship joins, SearchPanes, ColumnControl, and Scout integration are outside the core implemented by that release.
+
 ## HTML builder and buttons
 
 ```rust

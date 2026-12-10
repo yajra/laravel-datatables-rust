@@ -3,7 +3,16 @@
 
 mod buttons;
 mod collection;
+mod config;
+pub use config::{
+    ColumnList, ColumnsConfig, DataTablesConfig, JSON_PRETTY_PRINT, JsonConfig, SearchConfig,
+};
 mod database;
+mod error;
+pub use error::DataTablesError;
+mod output;
+mod request;
+pub use output::FormattedTable;
 pub mod editor;
 pub mod html;
 mod service;
@@ -15,7 +24,7 @@ use std::collections::{BTreeMap, HashMap};
 
 pub use collection::{CollectionColumn, CollectionDataTable};
 pub use database::{EloquentDataTable, QueryDataTable};
-pub use html::{Column, DataTablesServiceProvider};
+pub use html::{Column, DataTablesServiceProvider, escape_html as escape};
 use laravel::axum::{
     extract::{FromRequestParts, Query},
     http::{StatusCode, Uri, request::Parts},
@@ -30,11 +39,13 @@ pub struct DataTables {
     start: i64,
     length: i64,
     search: String,
-    order: Option<(usize, bool)>,
+    order: Vec<(usize, bool)>,
     csv: bool,
     draw_requested: bool,
     parameters: HashMap<String, String>,
     columns: Vec<Column>,
+    options: Options,
+    original_input: Option<laravel::view::ViewData>,
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for DataTables {
@@ -65,7 +76,8 @@ impl DataTables {
         self.parameters.get(name).map(String::as_str)
     }
 
-    fn from_parameters(query: HashMap<String, String>) -> Result<Self, &'static str> {
+    /// Build a table from decoded DataTables parameters, for use outside an HTTP handler.
+    pub fn from_parameters(query: HashMap<String, String>) -> Result<Self, &'static str> {
         let integer = |key: &str, default| {
             query
                 .get(key)
@@ -77,29 +89,30 @@ impl DataTables {
         } else {
             -1
         };
-        let order = query
-            .get("order[0][column]")
-            .map(|index| {
-                let ascending = query
-                    .get("order[0][dir]")
-                    .is_some_and(|direction| direction.eq_ignore_ascii_case("asc"));
-                index
-                    .parse::<usize>()
-                    .map(|index| (index, ascending))
-                    .map_err(|_| "Invalid column index")
-            })
-            .transpose()?;
+        let mut order = BTreeMap::new();
+        for (key, value) in &query {
+            let Some(position) = field_index(key, "order[", "][column]") else {
+                continue;
+            };
+            let column = value.parse::<usize>().map_err(|_| "Invalid column index")?;
+            let ascending = query
+                .get(&format!("order[{position}][dir]"))
+                .is_some_and(|dir| dir.eq_ignore_ascii_case("asc"));
+            order.insert(position, (column, ascending));
+        }
 
         Ok(Self {
             draw: integer("draw", 0),
             start: integer("start", 0),
             length,
             search: query.get("search[value]").cloned().unwrap_or_default(),
-            order,
+            order: order.into_values().collect(),
             csv: query.get("action").is_some_and(|action| action == "csv"),
             draw_requested: query.contains_key("draw"),
             parameters: query,
             columns: Vec::new(),
+            options: Options::default(),
+            original_input: None,
         })
     }
 }
@@ -115,8 +128,151 @@ pub struct Page<T> {
 }
 
 impl DataTables {
+    pub fn configure(mut self, configure: impl FnOnce(&mut DataTablesConfig)) -> Self {
+        configure(&mut self.options.config);
+        self
+    }
+
+    pub fn smart(self, enabled: bool) -> Self {
+        self.configure(|c| c.search.smart = enabled)
+    }
+    pub fn starts_with_search(self, enabled: bool) -> Self {
+        self.configure(|c| c.search.starts_with = enabled)
+    }
+    pub fn set_multi_term(self, enabled: bool) -> Self {
+        self.configure(|c| c.search.multi_term = enabled)
+    }
+    pub fn ignore_max_length(self) -> Self {
+        self.configure(|c| c.max_length = None)
+    }
+    pub fn skip_paging(mut self) -> Self {
+        self.options.skip_paging = true;
+        self
+    }
+    pub fn skip_auto_filter(mut self) -> Self {
+        self.options.skip_auto_filter = true;
+        self
+    }
+    pub fn min_search_length(mut self, minimum: usize) -> Self {
+        self.options.minimum = minimum;
+        self
+    }
+    pub fn set_total_records(mut self, count: usize) -> Self {
+        self.options.total = Some(count);
+        self
+    }
+    pub fn set_filtered_records(mut self, count: usize) -> Self {
+        self.options.filtered = Some(count);
+        self
+    }
+    pub fn skip_total_records(mut self) -> Self {
+        self.options.skip_total = true;
+        self
+    }
+    pub fn set_offset(mut self, offset: i64) -> Self {
+        self.options.collection_offset = offset;
+        self
+    }
+    pub fn blacklist(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.options.config.columns.blacklist = names.into_iter().map(Into::into).collect();
+        self
+    }
+    pub fn whitelist(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.options.config.columns.whitelist =
+            ColumnList::Only(names.into_iter().map(Into::into).collect());
+        self
+    }
+
+    fn terms(&self) -> laravel::Result<Vec<&str>> {
+        if !self.search.is_empty() && self.search.chars().count() < self.options.minimum {
+            return Err(DataTablesError::MinSearchLength(self.options.minimum).into_error());
+        }
+        if self.options.skip_auto_filter || self.search.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(if self.options.config.search.multi_term {
+            search_terms(&self.search).collect()
+        } else {
+            vec![&self.search]
+        })
+    }
+
+    fn window(&self, start: i64, filtered: u64) -> Option<(u64, u64)> {
+        if self.options.skip_paging {
+            return None;
+        }
+        let mut length = self.length;
+        if let Some(cap) = self.options.config.max_length.filter(|cap| *cap > 0) {
+            length = self
+                .parameter("length")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(10);
+            let cap = i64::try_from(cap).unwrap_or(i64::MAX);
+            if length < 1 || length > cap {
+                length = cap;
+            }
+        }
+        page_window(start, length, filtered)
+    }
+
+    fn record_total(&self, count: usize) {
+        if let Some(total) = &self.options.observed_total {
+            let _ = total.set(count);
+        }
+    }
+
     fn expects_data(&self) -> bool {
         self.draw_requested || self.csv
+    }
+
+    /// Select the model or collection engine from its source type.
+    pub fn of<S: IntoDataTable>(self, source: S) -> FormattedTable<S::Row> {
+        let kind = if S::DATABASE {
+            output::SourceKind::Database
+        } else {
+            output::SourceKind::Collection
+        };
+        FormattedTable::new(self, move |request| source.fetch(request), kind)
+    }
+
+    pub fn draw(&self) -> i64 {
+        self.draw
+    }
+    pub fn start(&self) -> i64 {
+        self.start
+    }
+    pub fn column_name(&self, index: usize) -> Option<&str> {
+        let name = self.client_column(index).name;
+        (!name.is_empty()).then_some(name)
+    }
+    pub fn column_keyword(&self, index: usize) -> &str {
+        self.client_column(index).keyword
+    }
+    pub fn is_regex(&self, index: usize) -> bool {
+        self.client_column(index).regex
+    }
+    pub fn is_column_searchable(&self, index: usize, require_keyword: bool) -> bool {
+        let field = self.client_column(index);
+        field.searchable && (!require_keyword || !field.keyword.is_empty())
+    }
+    pub fn is_column_orderable(&self, index: usize) -> bool {
+        self.client_column(index).orderable
+    }
+    pub fn orderable_columns(&self) -> impl Iterator<Item = (usize, bool)> + '_ {
+        self.order
+            .iter()
+            .copied()
+            .filter(|(i, _)| self.is_column_orderable(*i))
+    }
+    pub fn searchable_column_index(&self) -> Vec<usize> {
+        self.client_columns()
+            .into_iter()
+            .filter_map(|(i, c)| c.searchable.then_some(i))
+            .collect()
+    }
+
+    pub fn keyword(&self) -> &str {
+        &self.search
     }
 
     /// Process a SQL query and decode its page into a caller-selected row type.
@@ -138,40 +294,25 @@ impl DataTables {
         self.parameters
             .keys()
             .filter_map(|key| {
-                let index = key.strip_prefix("columns[")?.strip_suffix("][data]")?;
-                let index = index.parse::<usize>().ok()?;
-                let parameter = |field| self.parameter(&format!("columns[{index}][{field}]"));
-                let name = parameter("name")
-                    .filter(|name| !name.is_empty())
-                    .or_else(|| parameter("data"))?;
-                Some((
-                    index,
-                    ClientColumn {
-                        name,
-                        searchable: parameter("searchable") == Some("true"),
-                        orderable: parameter("orderable") == Some("true"),
-                    },
-                ))
+                let index = field_index(key, "columns[", "][data]")?;
+                Some((index, self.client_column(index)))
             })
             .collect()
     }
 
-    fn ordered_column<'a, T>(
-        &self,
-        columns: &'a [T],
-        orderable: impl FnOnce(&T) -> bool,
-    ) -> laravel::Result<Option<(&'a T, bool)>> {
-        self.order
-            .map(|(index, ascending)| {
-                let column = columns
-                    .get(index)
-                    .filter(|column| orderable(column))
-                    .ok_or_else(|| {
-                        laravel::abort_with(400, "The requested column is not orderable")
-                    })?;
-                Ok((column, ascending))
-            })
-            .transpose()
+    fn client_column(&self, index: usize) -> ClientColumn<'_> {
+        let field = |part: &str| self.parameter(&format!("columns[{index}][{part}]"));
+        let data = field("data").unwrap_or_default();
+        ClientColumn {
+            data,
+            name: field("name")
+                .filter(|name| !name.is_empty())
+                .unwrap_or(data),
+            searchable: field("searchable").is_none_or(|v| v == "true"),
+            orderable: field("orderable").is_none_or(|v| v == "true"),
+            keyword: field("search][value").unwrap_or_default(),
+            regex: field("search][regex") == Some("true"),
+        }
     }
 
     fn page<T>(&self, total: usize, filtered: usize, data: Vec<T>) -> Page<T> {
@@ -184,10 +325,74 @@ impl DataTables {
     }
 }
 
+/// A source the formatted table can fetch as model or collection rows.
+pub trait IntoDataTable: Send + 'static {
+    type Row: Serialize;
+    const DATABASE: bool;
+    fn fetch(
+        self,
+        request: DataTables,
+    ) -> impl Future<Output = laravel::Result<laravel::axum::Json<Page<Self::Row>>>> + Send;
+}
+
+impl<M: laravel::model::Model + Serialize> IntoDataTable for Builder<M> {
+    type Row = M;
+    const DATABASE: bool = true;
+    fn fetch(
+        self,
+        request: DataTables,
+    ) -> impl Future<Output = laravel::Result<laravel::axum::Json<Page<M>>>> + Send {
+        request.eloquent(self).json()
+    }
+}
+impl<T: Serialize + Send + 'static> IntoDataTable for Vec<T> {
+    type Row = T;
+    const DATABASE: bool = false;
+    async fn fetch(self, request: DataTables) -> laravel::Result<laravel::axum::Json<Page<T>>> {
+        request.collection(self).json()
+    }
+}
+
+struct Options {
+    config: DataTablesConfig,
+    minimum: usize,
+    skip_paging: bool,
+    skip_auto_filter: bool,
+    skip_total: bool,
+    total: Option<usize>,
+    filtered: Option<usize>,
+    collection_offset: i64,
+    computed: Vec<String>,
+    observed_total: Option<std::sync::Arc<std::sync::OnceLock<usize>>>,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            config: DataTablesConfig::current(),
+            minimum: 0,
+            skip_paging: false,
+            skip_auto_filter: false,
+            skip_total: false,
+            total: None,
+            filtered: None,
+            collection_offset: 0,
+            computed: Vec::new(),
+            observed_total: None,
+        }
+    }
+}
+
 struct ClientColumn<'a> {
+    data: &'a str,
     name: &'a str,
+    keyword: &'a str,
+    regex: bool,
     searchable: bool,
     orderable: bool,
+}
+
+fn field_index(key: &str, prefix: &str, suffix: &str) -> Option<usize> {
+    key.strip_prefix(prefix)?.strip_suffix(suffix)?.parse().ok()
 }
 
 fn search_terms(search: &str) -> impl Iterator<Item = &str> {
