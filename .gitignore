@@ -3,3 +3,4 @@
 storage/
 *.sqlite
 *.sqlite-*
+/examples/sqlite/public/editor/

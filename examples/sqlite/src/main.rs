@@ -5,6 +5,7 @@ use laravel::{
     view::{Html, View, view},
 };
 mod buttons_demo;
+mod editor_demo;
 mod routes;
 mod users_table;
 

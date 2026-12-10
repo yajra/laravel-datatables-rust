@@ -1,0 +1,124 @@
+{% extends "demo_layout" %}
+{% block title %}Editor{% endblock %}
+{% block content %}
+        <nav class="demo-nav section-nav" aria-label="Demos">
+            <a href="/">Data sources</a>
+            <a href="/buttons">Buttons Service</a>
+            <a href="/editor" aria-current="page">Editor</a>
+        </nav>
+        <header class="page-heading">
+            <div>
+                <h1>Editor</h1>
+                <p>Create, edit, and remove users in a separate SQLite demo table.</p>
+            </div>
+            <a class="setup-link" href="#standalone-setup">Editor setup ↓</a>
+        </header>
+        <div class="table-panel">
+            <div id="editor-actions" class="dt-rust-buttons" data-csrf="{{ csrf_token() }}" data-assets="{{ editor_assets }}" hidden>
+                <button type="button" id="editor-create">Create</button>
+                <button type="button" id="editor-edit" disabled>Edit selected</button>
+                <button type="button" id="editor-remove" disabled>Remove selected</button>
+            </div>
+            <p id="table-status" role="status"></p>
+            {{ datatable_table }}
+        </div>
+        <section id="standalone-setup" class="setup-guide" aria-labelledby="setup-title">
+            <h2 id="setup-title">Run the Editor demo</h2>
+            <p>Run the launcher from the repository root. It prepares SQLite and starts the local server.</p>
+            <div class="examples setup-files">
+                <figure>
+                    <figcaption>Start the demo</figcaption>
+                    <pre class="example"><code>./demo</code></pre>
+                </figure>
+                <figure>
+                    <figcaption>Editor asset locations</figcaption>
+                    <pre class="example"><code>examples/sqlite/public/editor/dataTables.editor.js
+examples/sqlite/public/editor/editor.dataTables.css</code></pre>
+                </figure>
+                <figure>
+                    <figcaption>Routes in the Laravel web group</figcaption>
+                    <pre class="example"><code>routes.get("/editor", editor_demo::show);
+routes.post("/editor", UsersEditor::process);</code></pre>
+                </figure>
+            </div>
+            <p>Use the matching DataTables 3 Editor JavaScript and default DataTables stylesheet from your licensed download. Reload this page after placing both files.</p>
+            <span id="copy-status" class="visually-hidden" role="status"></span>
+        </section>
+{% endblock %}
+{% block scripts %}
+    <script type="application/json" id="datatable-options">{{ datatable_options | tojson }}</script>
+    <script type="module">
+        import { mountDataTable } from '/vendor/datatables/datatables.js';
+
+        const controls = document.querySelector('#editor-actions');
+        const status = document.querySelector('#table-status');
+        const options = JSON.parse(document.querySelector('#datatable-options').textContent);
+        const element = document.querySelector('#users');
+        const client = document.createElement('script');
+        client.src = '/editor/dataTables.editor.js';
+        const loaded = new Promise(resolve => {
+            client.onload = () => resolve(Boolean(window.DataTable?.Editor));
+            client.onerror = () => resolve(false);
+        });
+        if (controls.dataset.assets === 'true') document.head.append(client);
+
+        try {
+            const available = controls.dataset.assets === 'true' && await loaded;
+            if (!available) {
+                status.textContent = 'Editor assets are missing. Follow the setup below to enable editing.';
+                mountDataTable(element, options);
+            } else {
+                const css = document.createElement('link');
+                css.rel = 'stylesheet';
+                css.href = '/editor/editor.dataTables.css';
+                document.head.append(css);
+
+                const editor = new DataTable.Editor({
+                    table: '#users',
+                    idSrc: 'id',
+                    ajax: {
+                        url: '/editor',
+                        type: 'POST',
+                        headers: { 'X-CSRF-TOKEN': controls.dataset.csrf },
+                    },
+                    fields: [
+                        { label: 'Name', name: 'name' },
+                        { label: 'Team', name: 'team' },
+                    ],
+                });
+                const table = mountDataTable(element, {
+                    ...options,
+                    rowId: 'id',
+                    createdRow(row, data) {
+                        const checkbox = document.createElement('input');
+                        checkbox.type = 'checkbox';
+                        checkbox.setAttribute('aria-label', 'Select ' + data.name);
+                        row.cells[0].prepend(checkbox, ' ');
+                    },
+                });
+                const edit = document.querySelector('#editor-edit');
+                const remove = document.querySelector('#editor-remove');
+                const selected = () => [...element.querySelectorAll('tbody input:checked')]
+                    .map(input => input.closest('tr'));
+                const updateActions = () => {
+                    edit.disabled = remove.disabled = selected().length === 0;
+                };
+                element.addEventListener('change', updateActions);
+                table.on('draw', updateActions);
+                controls.hidden = false;
+                document.querySelector('#editor-create').onclick = () =>
+                    editor.create({ title: 'Create user', buttons: 'Create' });
+                edit.onclick = () =>
+                    editor.edit(selected(), { title: 'Edit users', buttons: 'Save' });
+                remove.onclick = () =>
+                    editor.remove(selected(), { title: 'Remove users', message: 'Remove the selected users?', buttons: 'Remove' });
+                element.addEventListener('dblclick', event => {
+                    const cell = event.target.closest('tbody td');
+                    if (cell && cell.cellIndex > 0) editor.inline(cell, { onBlur: 'submit' });
+                });
+            }
+        } catch {
+            status.textContent = 'The table could not load. Refresh to try again.';
+        }
+    </script>
+{% endblock %}

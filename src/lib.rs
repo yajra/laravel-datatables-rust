@@ -4,6 +4,7 @@
 mod buttons;
 mod collection;
 mod database;
+pub mod editor;
 pub mod html;
 mod service;
 mod table;

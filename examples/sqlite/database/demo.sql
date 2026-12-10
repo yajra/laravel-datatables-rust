@@ -13,4 +13,12 @@ VALUES
     (4, 'Émilie du Châtelet')
 ON CONFLICT(id) DO NOTHING;
 
+WITH RECURSIVE ids(id) AS (
+    VALUES (5)
+    UNION ALL
+    SELECT id + 1 FROM ids WHERE id < 100000
+)
+INSERT OR IGNORE INTO users (id, name)
+SELECT id, printf('User %05d', id) FROM ids;
+
 COMMIT;

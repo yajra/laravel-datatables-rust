@@ -260,3 +260,215 @@ async fn service_renders_view_json_and_csv_from_one_route(app: Application) -> l
     assert!(csv.text().contains("\"2\",\"Grace\""));
     Ok(())
 }
+
+fn editor_test_app() -> Application {
+    sqlite_test_app(routes::configure().with_env("APP_ENV", "testing").with_env(
+        "APP_KEY",
+        "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    ))
+}
+
+#[laravel::test(app = editor_test_app)]
+async fn editor_posts_create_edit_remove_with_csrf_and_atomic_batches(
+    app: Application,
+) -> laravel::Result<()> {
+    db::query!("CREATE TABLE editor_users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, team TEXT NOT NULL)")
+        .statement()
+        .await?;
+
+    let page = app.get("/editor").await;
+    page.assert_ok().assert_see("Editor setup");
+    let token = page
+        .text()
+        .split_once("data-csrf=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    let form = || {
+        app.post("/editor")
+            .with_cookies_from(&page)
+            .header("Sec-Fetch-Site", "cross-site")
+            .header("X-CSRF-TOKEN", &token)
+            .header("Accept", "application/json")
+    };
+
+    app.post("/editor")
+        .header("Sec-Fetch-Site", "cross-site")
+        .form([("action", "create")])
+        .await
+        .assert_status(419);
+
+    form()
+        .form([
+            ("action", "create"),
+            ("data[0][name]", "Ada & Grace"),
+            ("data[0][team]", "Research"),
+        ])
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.id", 1)
+        .assert_json_path("data.0.name", "Ada & Grace");
+
+    form()
+        .form([("action", "create"), ("data[0][team]", "Research")])
+        .await
+        .assert_ok()
+        .assert_json_path("fieldErrors.0.name", "name");
+
+    form()
+        .form([("action", "edit"), ("data[1][name]", "Ada")])
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.name", "Ada")
+        .assert_json_path("data.0.team", "Research");
+
+    form()
+        .form([("action", "edit"), ("data[1][name]", "  ")])
+        .await
+        .assert_ok()
+        .assert_json_path("fieldErrors.0.name", "name");
+
+    form()
+        .form([("action", "edit"), ("data[1][id]", "100")])
+        .await
+        .assert_ok()
+        .assert_json_path("error", "This field cannot be edited");
+
+    form()
+        .form([
+            ("action", "create"),
+            ("data[0][name]", "Valid"),
+            ("data[0][team]", "Research"),
+            ("data[1][name]", ""),
+            ("data[1][team]", "Research"),
+        ])
+        .await
+        .assert_ok()
+        .assert_json_path("fieldErrors.0.name", "name");
+
+    form()
+        .form([
+            ("action", "edit"),
+            ("data[1][name]", "Would be rolled back"),
+            ("data[2][name]", "Missing"),
+        ])
+        .await
+        .assert_ok()
+        .assert_json_path("error", "This row is unavailable");
+
+    form()
+        .form([
+            ("action", "remove"),
+            ("data[1][id]", "100"),
+            ("data[2][id]", "2"),
+        ])
+        .await
+        .assert_ok()
+        .assert_json_path("error", "This row is unavailable");
+
+    app.get("/editor?draw=9")
+        .await
+        .assert_ok()
+        .assert_json_path("recordsTotal", 1)
+        .assert_json_path("data.0.name", "Ada");
+
+    form()
+        .form([("action", "remove"), ("data[1][id]", "100")])
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 0);
+
+    app.get("/editor?draw=10")
+        .await
+        .assert_ok()
+        .assert_json_path("recordsTotal", 0);
+
+    form()
+        .form([
+            ("action", "create"),
+            ("data[0][name]", "Ada"),
+            ("data[0][team]", "Research"),
+            ("data[1][name]", "Grace"),
+            ("data[1][team]", "Engineering"),
+        ])
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.id", 2)
+        .assert_json_path("data.1.id", 3);
+
+    form()
+        .form([
+            ("action", "edit"),
+            ("data[2][team]", "Platform"),
+            ("data[3][team]", "Platform"),
+        ])
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.team", "Platform")
+        .assert_json_path("data.1.team", "Platform");
+
+    form()
+        .form([
+            ("action", "remove"),
+            ("data[2][id]", "2"),
+            ("data[3][id]", "3"),
+        ])
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 0);
+
+    app.get("/editor?draw=11")
+        .await
+        .assert_ok()
+        .assert_json_path("recordsTotal", 0);
+    Ok(())
+}
+
+#[laravel::test(app = editor_test_app)]
+async fn editor_rejects_invalid_form_actions_and_duplicate_fields(app: Application) {
+    let page = app.get("/editor").await;
+    let token = page
+        .text()
+        .split_once("data-csrf=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    let form = || {
+        app.post("/editor")
+            .with_cookies_from(&page)
+            .header("Sec-Fetch-Site", "cross-site")
+            .header("X-CSRF-TOKEN", &token)
+    };
+    form()
+        .form([("action", "upload"), ("data[0][name]", "Ada")])
+        .await
+        .assert_json_path("error", "Unsupported Editor action");
+    form()
+        .form([
+            ("action", "create"),
+            ("data[0][name]", "Ada"),
+            ("data[0][name]", "Grace"),
+        ])
+        .await
+        .assert_json_path("error", "Duplicate Editor field");
+    form()
+        .form([("action", "create"), ("data[0][name][0]", "Ada")])
+        .await
+        .assert_json_path("error", "Invalid Editor row or field");
+    form()
+        .form([
+            ("action", "create".to_owned()),
+            ("data[0][name]", "a".repeat(65_536)),
+        ])
+        .await
+        .assert_json_path(
+            "error",
+            "Editor submission exceeds the body limit or could not be read",
+        );
+}

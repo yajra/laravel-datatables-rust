@@ -1,7 +1,7 @@
 use laravel::{Application, foundation::ApplicationBuilder};
-use laravel_datatables::DataTablesServiceProvider;
+use laravel_datatables::{DataTablesServiceProvider, editor::Editor};
 
-use super::{buttons_demo, index, options, users_table};
+use super::{buttons_demo, editor_demo, index, options, users_table};
 
 pub(super) fn configure() -> ApplicationBuilder {
     Application::configure()
@@ -10,6 +10,10 @@ pub(super) fn configure() -> ApplicationBuilder {
             providers.add(debugbar::DebugbarServiceProvider);
         })
         .with_routing(|routing, _| {
+            routing.web(|routes| {
+                routes.get("/editor", editor_demo::show);
+                routes.post("/editor", editor_demo::UsersEditor::process);
+            });
             routing.api_prefix("").api(|routes| {
                 routes.get("/", index);
                 routes.get("/buttons", buttons_demo::show);

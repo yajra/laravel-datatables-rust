@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")/examples/sqlite"
+
+database=database/users.sqlite
+seed_if_missing() {
+    present=$(sqlite3 -bail "$database" "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '$1')")
+    if [ "$present" = 0 ]; then
+        sqlite3 -bail "$database" < "$2"
+    fi
+}
+
+seed_if_missing users database/demo.sql
+seed_if_missing editor_users database/editor.sql
+
+export APP_ENV=local APP_DEBUG=true APP_URL=http://127.0.0.1:18348
+export DB_CONNECTION=sqlite DATABASE_URL="sqlite://$database"
+export SESSION_DRIVER=memory DEBUGBAR_STORAGE=memory
+key=$(openssl rand -base64 32)
+export APP_KEY="base64:$key"
+
+exec cargo run --locked -- serve --host=127.0.0.1 --port=18348

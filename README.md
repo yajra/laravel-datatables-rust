@@ -84,18 +84,13 @@ The service provides `datatable_table` for the rendered table markup and `datata
 
 ## Run the SQLite demo
 
-From the repository root:
+From the repository root, run the demo with Cargo, SQLite, and OpenSSL installed.
 
 ```sh
-cd examples/sqlite
-sqlite3 -bail database/users.sqlite < database/demo.sql
-DB_CONNECTION=sqlite DATABASE_URL=sqlite://database/users.sqlite \
-  APP_URL=http://127.0.0.1:18348 SESSION_DRIVER=memory \
-  APP_KEY="base64:$(openssl rand -base64 32)" APP_DEBUG=true DEBUGBAR_STORAGE=memory \
-  cargo run --locked -- serve --host=127.0.0.1 --port=18348
+./demo
 ```
 
-The local demo enables Debugbar with `APP_DEBUG=true`. Open the bar at the bottom of the page to inspect requests, SQLite queries, and timings.
+The first launch seeds 100,000 users and a separate Editor table in `examples/sqlite/database/users.sqlite`. Later launches reuse the tables and preserve edits. The launcher configures local sessions and Debugbar. Press Ctrl+C to stop the server.
 
 Open the demo and switch data sources using the links above the table:
 
@@ -106,6 +101,14 @@ Open the demo and switch data sources using the links above the table:
 Open the [Buttons Service demo](http://127.0.0.1:18348/buttons) for a single Eloquent example of server-side CSV export.
 
 The demo renders `resources/views/users.html` with Laravel Rust’s MiniJinja engine. The handler passes the builder’s escaped table markup with `with_html()`, and the page loads DataTables JavaScript and CSS from the official CDN.
+
+### Try the Editor demo
+
+Open [Editor](http://127.0.0.1:18348/editor) after starting `./demo`. To enable editing, place your licensed DataTables 3 Editor files at `examples/sqlite/public/editor/dataTables.editor.js` and `examples/sqlite/public/editor/editor.dataTables.css`.
+
+Implement `laravel_datatables::editor::Editor` with a model, writable columns, and Laravel validation rules. Use `create_rules()`, `edit_rules(model)`, and `remove_rules(model)` for the PHP Editor rule hooks. Use `query()` to scope which rows can be edited or removed, and authorize the endpoint through the app's middleware or the `authorize()` hook.
+
+Register `UsersEditor::process` as a POST handler. The package validates and persists each submission in a transaction on the model's database connection. Use Laravel's web group and send the CSRF token for session-based actions. See [the demo editor](examples/sqlite/src/editor_demo.rs) for an example.
 
 ## Checks
 
