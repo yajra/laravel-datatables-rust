@@ -191,13 +191,13 @@ cargo test --locked --workspace
 
 ## Publishing
 
-Pushes to `main` run the workspace checks. The publish workflow reads all Conventional Commits since the last stable crates.io release and applies the highest matching SemVer bump.
+Pushes to `main` run the workspace checks. While the manifest is on `0.x`, the publish workflow reads all Conventional Commits since the latest published `0.x` release and applies the highest matching bump. Breaking changes advance the minor version during initial development.
 
 | Commit | Bump | Starting from `0.1.0` |
 | --- | --- | --- |
 | `fix:`, `perf:`, or `revert:` | Patch | `0.1.1` |
 | `feat:` | Minor | `0.2.0` |
-| A breaking header such as `refactor!:` or a `BREAKING CHANGE:` footer | Major | `1.0.0` |
+| A breaking header such as `refactor!:` or a `BREAKING CHANGE:` footer | Minor on `0.x` | `0.2.0` |
 
 Scopes such as `fix(editor):` work too. Other commits, including `docs:` and `ci:`, run the checks and skip publication. For squash merges, use a Conventional Commit as the squash commit title.
 
