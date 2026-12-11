@@ -7,7 +7,7 @@ use laravel::{
 };
 use serde::Serialize;
 
-use crate::{DataTables, Page, html::escape_html};
+use crate::{DataTables, Page, column::escape_html};
 
 #[derive(PartialEq, Eq)]
 pub(crate) enum SourceKind {
@@ -310,7 +310,7 @@ impl<T: Serialize> FormattedTable<T> {
                                 replacement = v.clone();
                             }
                         }
-                        let path = crate::buttons::data_path(&field.path);
+                        let path = crate::column::data_path(&field.path);
                         let (key, parents) =
                             path.split_last().expect("data_path has at least one part");
                         let mut target = &mut *map;
@@ -329,7 +329,7 @@ impl<T: Serialize> FormattedTable<T> {
                         }
                     }
                     for path in &self.remove {
-                        let parts = crate::buttons::data_path(path);
+                        let parts = crate::column::data_path(path);
                         let (key, parents) =
                             parts.split_last().expect("data_path has at least one part");
                         if let Some(target) = parents
@@ -347,7 +347,7 @@ impl<T: Serialize> FormattedTable<T> {
                                 .copied()
                                 .filter(|k| full.contains_key(*k)),
                         ) {
-                            let parts = crate::buttons::data_path(path);
+                            let parts = crate::column::data_path(path);
                             let mut source = full.get(&parts[0]);
                             let mut target = map.entry(&parts[0]).or_insert_with(Default::default);
                             for part in &parts[1..] {

@@ -2,6 +2,37 @@
 
 Serve server-side DataTables responses from Laravel Rust models, SQL query builders, and in-memory collections. The Cargo package is `laravel-datatables-rust`. Import it in Rust as `laravel_datatables`.
 
+## Cargo features
+
+Core is always available. It provides server-side processing for models, queries, and collections, including search, ordering, pagination, and row formatting. The default build also includes three optional components.
+
+| Feature | What it enables |
+| --- | --- |
+| `html` | `HtmlBuilder`, table markup, and the `DataTable` service that serves a view and its data from one route. |
+| `buttons` | Server-side CSV exports and toolbar button definitions. Enable `html` too to use `HtmlBuilder::buttons`. |
+| `editor` | Model-backed Editor actions, validation, and file uploads. |
+
+Use `default-features = false` for Core alone. Add only the components your application uses. For example, this app uses Core and Editor with PostgreSQL.
+
+```toml
+[dependencies]
+laravel = { package = "laravel-rust", version = "=0.3.0", features = ["database-postgres"] }
+laravel-datatables-rust = { version = "0.3", default-features = false, features = ["editor"] }
+```
+
+### Database drivers
+
+Select at least one driver on your application's `laravel-rust` dependency. DataTables uses that same driver for its model queries, query builder, and Editor writes. Set `DATABASE_URL` to the connection URL at runtime.
+
+| Database | Feature on `laravel-rust` | URL scheme |
+| --- | --- | --- |
+| SQLite | `database-sqlite` | `sqlite:` |
+| PostgreSQL | `database-postgres` | `postgres://` |
+| MySQL | `database-mysql` | `mysql://` |
+| MariaDB | `database-mysql` | `mariadb://` |
+
+## Usage
+
 ```rust
 use laravel_datatables::{CollectionColumn, Column, DataTables};
 
@@ -73,7 +104,14 @@ Register `DataTablesServiceProvider` to configure application defaults through `
 
 The model engine recognizes model columns automatically. A plain SQL builder continues to accept validated JS column names by default. Use `datatables.whitelist(["id", "sku"])` for a fixed allowlist. Both engines exclude `password` and `remember_token` from search and ordering by default. For regex column searches against SQL, supply a database-specific `filter_column` callback.
 
-SQLite is the default Cargo feature. Applications can select `postgres` or `mysql` with `default-features = false`.
+On MariaDB 10.8, case-sensitive search needs an explicit character set for the bound pattern. For example, this SKU filter matches the search term anywhere in the column. MariaDB 11.4 supports the built-in case-sensitive search.
+
+```rust
+.filter_column("sku", |term| {
+    let pattern = format!("%{term}%");
+    db::col("sku").like_case_sensitive(db::raw!("CONVERT({pattern} USING utf8mb4)"))
+})
+```
 
 The comparison baseline is [Rivervo’s 0.3.0 community port](https://github.com/rivervo/laravel-datatables/tree/v0.3.0). Its plain SQL engine requires an explicit column list. This package also supports the PHP workflow that resolves columns from JavaScript. Automatic relationship joins, SearchPanes, ColumnControl, and Scout integration are outside the core implemented by that release.
 
@@ -187,6 +225,13 @@ Chain another `.action(name, handler)` for each additional command. Each handler
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
+```
+
+The integration tests use an in-memory SQLite database by default. To run them against a server, select the demo's `postgres` or `mysql` driver feature and set `DATATABLES_TEST_DATABASE_URL` to a test database where the user can create temporary tables. MariaDB uses the demo's `mysql` feature with a `mariadb://` URL.
+
+```sh
+DATATABLES_TEST_DATABASE_URL=postgres://localhost/datatables_test \
+  cargo test --locked -p datatables-sqlite-demo --no-default-features --features postgres
 ```
 
 ## Publishing

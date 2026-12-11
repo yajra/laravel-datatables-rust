@@ -8,21 +8,25 @@ repository = "https://github.com/yajra/laravel-datatables-rust"
 publish = ["crates-io"]
 include = ["src/**", "public/**", "README.md", "LICENSE.md"]
 
+[package.metadata.docs.rs]
+features = ["laravel/database-sqlite"]
+
 [lib]
 name = "laravel_datatables"
 
 [workspace]
 members = ["examples/sqlite"]
+default-members = [".", "examples/sqlite"]
 resolver = "3"
 
 [workspace.dependencies]
 laravel = { package = "laravel-rust", version = "=0.3.0", default-features = false }
 
 [features]
-default = ["sqlite"]
-sqlite = ["laravel/database-sqlite"]
-postgres = ["laravel/database-postgres"]
-mysql = ["laravel/database-mysql"]
+default = ["html", "buttons", "editor"]
+html = []
+buttons = []
+editor = []
 
 [dependencies]
 laravel = { workspace = true, features = ["database"] }

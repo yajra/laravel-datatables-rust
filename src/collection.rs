@@ -9,7 +9,9 @@ use laravel::axum::{
 use laravel::validation::regex::{Regex, RegexBuilder};
 use serde::Serialize;
 
-use crate::{Column, DataTables, Page, buttons::CsvExport};
+#[cfg(feature = "buttons")]
+use crate::buttons::CsvExport;
+use crate::{Column, DataTables, Page};
 
 type Compare<T> = dyn Fn(&T, &T) -> Ordering + Send + Sync;
 type SearchText<T> = dyn Fn(&T) -> String + Send + Sync;
@@ -137,23 +139,23 @@ impl<T: Serialize> CollectionDataTable<T> {
     ///
     /// For CSV, use collection columns backed by a shared HTML definition.
     pub fn respond(self) -> laravel::Result<Response> {
-        if !self.request.csv {
-            return Ok(self.to_json()?.into_response());
+        #[cfg(feature = "buttons")]
+        if self.request.wants_csv() {
+            let definitions: Vec<_> = self
+                .columns
+                .iter()
+                .filter_map(|column| column.definition.clone())
+                .collect();
+            let definitions = if self.columns.is_empty() {
+                self.request.columns.clone()
+            } else {
+                definitions
+            };
+            let service = CsvExport::new(&definitions)?;
+            let (_, _, rows) = self.filter_and_order()?;
+            return service.csv(rows);
         }
-
-        let definitions: Vec<_> = self
-            .columns
-            .iter()
-            .filter_map(|column| column.definition.clone())
-            .collect();
-        let definitions = if self.columns.is_empty() {
-            self.request.columns.clone()
-        } else {
-            definitions
-        };
-        let service = CsvExport::new(&definitions)?;
-        let (_, _, rows) = self.filter_and_order()?;
-        service.csv(rows)
+        Ok(self.to_json()?.into_response())
     }
 
     fn filter_and_order(self) -> laravel::Result<(DataTables, usize, Vec<T>)> {
@@ -270,8 +272,8 @@ fn filter_client_columns<T: Serialize>(
     }
     let paths = |column: &crate::ClientColumn<'_>| {
         (
-            crate::buttons::data_path(column.data),
-            crate::buttons::data_path(column.name),
+            crate::column::data_path(column.data),
+            crate::column::data_path(column.name),
         )
     };
     for column in columns.values_mut() {
@@ -524,6 +526,25 @@ mod tests {
         ]
     }
 
+    #[laravel::test]
+    async fn csv_requests_export_only_with_buttons() -> laravel::Result<()> {
+        let request = DataTables::from_input(laravel::testing::prelude::json!({"action": "csv"}))?;
+        let response = request
+            .collection(products())
+            .columns([CollectionColumn::from_column(
+                Column::new("title"),
+                |product: &Product| &product.title,
+            )])
+            .respond()?;
+        let content_type = &response.headers()[laravel::axum::http::header::CONTENT_TYPE];
+        if cfg!(feature = "buttons") {
+            assert_eq!(content_type, "text/csv; charset=utf-8");
+        } else {
+            assert_eq!(content_type, "application/json");
+        }
+        Ok(())
+    }
+
     #[test]
     fn searches_caller_defined_fields_and_counts_before_paging() -> laravel::Result<()> {
         let request = DataTables {
@@ -532,8 +553,6 @@ mod tests {
             length: 1,
             search: "3 HAT".into(),
             order: vec![(1, true)],
-            csv: false,
-            draw_requested: false,
             parameters: Default::default(),
             columns: Vec::new(),
             options: Default::default(),
@@ -561,8 +580,6 @@ mod tests {
             length: 1,
             search: "red".into(),
             order: vec![(1, false)],
-            csv: false,
-            draw_requested: false,
             parameters: Default::default(),
             columns: Vec::new(),
             options: Default::default(),

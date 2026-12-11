@@ -32,7 +32,8 @@ impl Button {
         }
     }
 
-    pub(super) fn csv_filename(&self) -> Option<&str> {
+    #[cfg(feature = "html")]
+    pub(crate) fn csv_filename(&self) -> Option<&str> {
         self.filename.as_deref()
     }
 

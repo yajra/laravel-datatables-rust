@@ -8,7 +8,9 @@ use laravel::{
 };
 use serde::Serialize;
 
-use crate::{Column, DataTables, Page, buttons::CsvExport};
+#[cfg(feature = "buttons")]
+use crate::buttons::CsvExport;
+use crate::{Column, DataTables, Page};
 
 pub struct QueryEngine;
 pub struct ModelEngine;
@@ -109,14 +111,14 @@ impl<M> QueryDataTable<M> {
 
     /// Return the requested JSON page or CSV attachment.
     pub async fn respond<T: FromRow + Serialize>(self) -> laravel::Result<Response> {
-        if !self.request.csv {
-            return Ok(self.to_json::<T>().await?.into_response());
+        #[cfg(feature = "buttons")]
+        if self.request.wants_csv() {
+            let service = CsvExport::new(&self.request.columns)?;
+            let (query, _) =
+                filter_and_order(&self.request, self.query, self.callbacks, |_| true, "id")?;
+            return service.csv(query.into_query().select_as::<T>().await?);
         }
-
-        let service = CsvExport::new(&self.request.columns)?;
-        let (query, _) =
-            filter_and_order(&self.request, self.query, self.callbacks, |_| true, "id")?;
-        service.csv(query.into_query().select_as::<T>().await?)
+        Ok(self.to_json::<T>().await?.into_response())
     }
 
     /// Decode the requested page into a struct supplied by the caller.
@@ -152,19 +154,19 @@ impl<M: Model + Serialize> ModelDataTable<M> {
 
     /// Return the requested JSON page or CSV attachment.
     pub async fn respond(self) -> laravel::Result<Response> {
-        if !self.request.csv {
-            return Ok(self.to_json().await?.into_response());
+        #[cfg(feature = "buttons")]
+        if self.request.wants_csv() {
+            let service = CsvExport::new(&self.request.columns)?;
+            let (query, _) = filter_and_order(
+                &self.request,
+                self.query,
+                self.callbacks,
+                model_column::<M>,
+                M::META.key.name(),
+            )?;
+            return service.csv(query.get().await?);
         }
-
-        let service = CsvExport::new(&self.request.columns)?;
-        let (query, _) = filter_and_order(
-            &self.request,
-            self.query,
-            self.callbacks,
-            model_column::<M>,
-            M::META.key.name(),
-        )?;
-        service.csv(query.get().await?)
+        Ok(self.to_json().await?.into_response())
     }
 
     /// Fetch the requested page as models, applying the builder's eager loading.
