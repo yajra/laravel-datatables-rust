@@ -116,7 +116,7 @@ fn products_app() -> Application {
             });
             routes.get("/products/model", |table: DataTables| async move {
                 table
-                    .eloquent(Product::query())
+                    .model(Product::query())
                     .columns(product_columns())
                     .to_json()
                     .await
@@ -150,6 +150,13 @@ async fn database_paths_accept_other_models_and_columns(app: Application) -> lar
 
 #[laravel::test(app = test_app)]
 async fn demo_options_include_client_column_definitions(app: Application) {
+    for source in ["model", "eloquent"] {
+        app.get(format!("/users/options?source={source}"))
+            .await
+            .assert_ok()
+            .assert_json_path("ajax", "/users/data");
+    }
+
     app.get("/users/options?source=query")
         .await
         .assert_ok()
@@ -168,6 +175,7 @@ async fn demo_options_include_client_column_definitions(app: Application) {
     app.get("/")
         .await
         .assert_ok()
+        .assert_see("href=\"/?source=model\"")
         .assert_see("<th scope=\"col\">ID</th>")
         .assert_see("<code id=\"html-example\">{{ datatable_table }}</code>")
         .assert_see("<a href=\"/buttons\">Buttons Service</a>");
@@ -303,7 +311,8 @@ async fn editor_count_action_accepts_a_form_or_json_without_rows(
         .header("Sec-Fetch-Site", "cross-site")
         .form([("action", "countUsers")])
         .await
-        .assert_status(419);
+        .assert_status(403)
+        .assert_header("X-CSRF-Error", "token-mismatch");
     assert_eq!(
         post()
             .form([("action", "countUsers")])
@@ -452,7 +461,8 @@ async fn editor_posts_create_edit_remove_with_csrf_and_atomic_batches(
         .header("Sec-Fetch-Site", "cross-site")
         .form([("action", "create")])
         .await
-        .assert_status(419);
+        .assert_status(403)
+        .assert_header("X-CSRF-Error", "token-mismatch");
 
     form()
         .form([
@@ -809,7 +819,7 @@ async fn formatted_sql_uses_typed_callbacks_and_preserves_the_original_model(
     };
     let output = request()?
         .set_total_records(100)
-        .eloquent(Product::query())
+        .model(Product::query())
         .filter_column("label", |s| db::col("sku").contains(s))
         .order_column("label", |q, dir| q.order_by(db::col("sku").order(dir)))
         .format()
@@ -939,7 +949,7 @@ async fn count_overrides_skip_database_counts_and_config_controls_search(
         .starts_with_search(true)
         .set_total_records(30)
         .set_filtered_records(10)
-        .eloquent(Product::query())
+        .model(Product::query())
         .to_json()
         .await?
         .0;
@@ -953,7 +963,7 @@ async fn count_overrides_skip_database_counts_and_config_controls_search(
     let page = request()?
         .whitelist(["id"])
         .skip_total_records()
-        .eloquent(Product::query())
+        .model(Product::query())
         .to_json()
         .await?
         .0;

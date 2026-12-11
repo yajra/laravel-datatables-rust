@@ -68,7 +68,7 @@ impl DataTable for EditorUsersTable {
     }
 
     fn table(&self) -> impl TableSource {
-        Table::eloquent(if self.trash {
+        Table::model(if self.trash {
             UsersEditor::query().filter(EditorUser::deleted_at.is_not_null())
         } else {
             UsersEditor::active_query()

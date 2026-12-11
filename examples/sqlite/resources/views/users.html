@@ -14,7 +14,7 @@
             <a class="setup-link" href="#standalone-setup">Copy-paste setup ↓</a>
         </header>
         <nav class="demo-nav" aria-label="Data source">
-            <a href="/?source=eloquent" data-source="eloquent">Eloquent</a>
+            <a href="/?source=model" data-source="model">Model</a>
             <a href="/?source=query" data-source="query">Query Builder</a>
             <a href="/?source=collection" data-source="collection">Collection</a>
         </nav>
@@ -48,8 +48,8 @@ edition = "2024"
 [workspace]
 
 [dependencies]
-laravel = { package = "laravel-rust", version = "=0.1.4", default-features = false, features = ["database-sqlite", "minijinja"] }
-laravel-datatables = { path = ".." }{% endraw %}</code></pre>
+laravel = { package = "laravel-rust", version = "=0.3.0", default-features = false, features = ["database-sqlite", "minijinja"] }
+laravel-datatables-rust = { path = ".." }{% endraw %}</code></pre>
                 </figure>
                 <figure>
                     <figcaption>src/main.rs</figcaption>
@@ -81,7 +81,7 @@ async fn index() -&gt; View {
 }
 
 async fn users(datatables: DataTables) -&gt; laravel::Result&lt;Json&lt;Page&lt;User&gt;&gt;&gt; {
-    datatables.eloquent(User::query()).to_json().await
+    datatables.model(User::query()).to_json().await
 }
 
 fn main() -&gt; std::process::ExitCode {
@@ -136,9 +136,9 @@ DB_CONNECTION=sqlite DATABASE_URL=sqlite://users.sqlite \
         import { mountDataTable } from '/vendor/datatables/datatables.js';
 
         const demos = new Map([
-            ['eloquent', {
+            ['model', {
                 description: 'SQLite searches, sorts, and pages the rows. Laravel Rust loads the resulting page as User models.',
-                example: ["datatables", "    .eloquent(User::query())", "    .to_json()", "    .await"].join('\n')
+                example: ["datatables", "    .model(User::query())", "    .to_json()", "    .await"].join('\n')
             }],
             ['query', {
                 description: 'The query builder leaves searching, sorting, and paging to SQLite and returns the requested display rows.',
@@ -150,7 +150,7 @@ DB_CONNECTION=sqlite DATABASE_URL=sqlite://users.sqlite \
             }]
         ]);
         const requested = new URLSearchParams(location.search).get('source');
-        const source = demos.has(requested) ? requested : 'eloquent';
+        const source = demos.has(requested) ? requested : 'model';
         const demo = demos.get(source);
         document.querySelector(`[data-source="${source}"]`).setAttribute('aria-current', 'page');
         document.querySelector('#source-description').textContent = demo.description;

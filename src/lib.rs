@@ -23,7 +23,7 @@ pub use table::{Table, TableSource};
 use std::collections::{BTreeMap, HashMap};
 
 pub use collection::{CollectionColumn, CollectionDataTable};
-pub use database::{EloquentDataTable, QueryDataTable};
+pub use database::{EloquentDataTable, ModelDataTable, QueryDataTable};
 pub use html::{Column, DataTablesServiceProvider, escape_html as escape};
 use laravel::axum::{
     extract::{FromRequestParts, Query},
@@ -281,8 +281,13 @@ impl DataTables {
     }
 
     /// Process a typed model query and return the models on the requested page.
+    pub fn model<M>(self, query: Builder<M>) -> ModelDataTable<M> {
+        ModelDataTable::new(self, query)
+    }
+
+    /// Compatibility alias for [`DataTables::model`].
     pub fn eloquent<M>(self, query: Builder<M>) -> EloquentDataTable<M> {
-        EloquentDataTable::new(self, query)
+        self.model(query)
     }
 
     /// Process rows already loaded in memory.
@@ -342,7 +347,7 @@ impl<M: laravel::model::Model + Serialize> IntoDataTable for Builder<M> {
         self,
         request: DataTables,
     ) -> impl Future<Output = laravel::Result<laravel::axum::Json<Page<M>>>> + Send {
-        request.eloquent(self).to_json()
+        request.model(self).to_json()
     }
 }
 impl<T: Serialize + Send + 'static> IntoDataTable for Vec<T> {

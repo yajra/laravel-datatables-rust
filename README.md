@@ -7,7 +7,7 @@ use laravel_datatables::{CollectionColumn, Column, DataTables};
 
 // Return the models selected by the SQL query.
 datatables
-    .eloquent(Product::query())
+    .model(Product::query())
     .columns([Column::new("sku"), Column::new("stock")])
     .to_json()
     .await
@@ -29,6 +29,8 @@ datatables
     .to_json()
 ```
 
+Laravel Rust 0.3 calls its ORM types models. Pass a query such as `Product::query()` to `model()`. The PHP-style `eloquent()` name remains available as an alias. [Laravel Rust model API](https://docs.rs/laravel-rust/0.3.0/laravel/model/)
+
 Laravel Rust extracts the `datatables: DataTables` handler parameter from the request. Define columns in client table order and use `.searchable(false)` or `.orderable(false)` to restrict operations. SQL column names come from the server configuration. Collection accessors return fields implementing `Display` and `Ord`.
 
 The SQL paths count, filter, sort, and paginate in the database. Pass builders before pagination. Existing query constraints are retained, and a requested sort replaces existing ordering. The model path also retains the builder’s eager loading. SQLite SQL search follows SQLite's case matching rules.
@@ -37,7 +39,7 @@ The response is a `Page<T>` containing the selected model or row type. Its JSON 
 
 ## Server-side features
 
-A draw can combine global search, individual column searches, and multiple sort keys. Eloquent and query tables apply them in SQL before pagination. Collections support regex column searches and natural ordering of text such as `Item2` and `Item10`. The draw uses the client’s searchable and orderable flags. Server column definitions and the configured column lists can restrict them further.
+A draw can combine global search, individual column searches, and multiple sort keys. Model and query tables apply them in SQL before pagination. Collections support regex column searches and natural ordering of text such as `Item2` and `Item10`. The draw uses the client’s searchable and orderable flags. Server column definitions and the configured column lists can restrict them further.
 
 Use `of` when the response needs computed columns or row metadata. It accepts a model builder or a vector. The closure receives the original row.
 
@@ -61,7 +63,7 @@ async fn users(datatables: DataTables) -> laravel::Result<Response> {
 | Shape rows | `add_column_at`, `edit_column`, `remove_column`, `only`, `add_index_column` |
 | Render HTML | Formatted responses escape strings by default and allow HTML in `action`. Use `raw_columns`, `merge_raw_columns`, or `escape_columns` for other fields. |
 | Set DataTables row metadata | `set_row_id`, `set_row_class`, their `_using` variants, `set_row_data`, `set_row_attr`, `add_row_data`, `add_row_attr` |
-| Customize SQL | Call `filter_column`, `order_column`, `filter`, or `order` on `datatables.eloquent(query)` or `datatables.query(query)`. Follow with `.format()` for models or `.format::<Product>()` for a typed SQL result to customize its output. |
+| Customize SQL | Call `filter_column`, `order_column`, `filter`, or `order` on `datatables.model(query)` or `datatables.query(query)`. Follow with `.format()` for models or `.format::<Product>()` for a typed SQL result to customize its output. |
 | Control search and paging | Before choosing the source, call `smart`, `starts_with_search`, `set_multi_term`, `min_search_length`, `skip_auto_filter`, `skip_paging`, or `ignore_max_length`. Collections also accept `set_offset` for already-offset data. |
 | Supply known counts | `set_total_records`, `set_filtered_records`, and `skip_total_records` avoid the corresponding count queries. |
 | Return positional rows or read the response in Rust | Use `make(false)` or `to_array()` on the formatted table. |
@@ -104,7 +106,7 @@ Use `Button::csv("products.csv")` in the HTML builder and return `.respond()` fr
 
 ```rust
 async fn products(datatables: DataTables) -> laravel::Result<laravel::axum::response::Response> {
-    datatables.eloquent(Product::query()).columns(product_columns()).respond().await
+    datatables.model(Product::query()).columns(product_columns()).respond().await
 }
 ```
 
@@ -118,7 +120,7 @@ For JSON endpoints, DataTables sends the JavaScript column definitions with each
 
 ### Render from a table service
 
-Put the query, column definitions, and HTML builder on a type implementing `DataTable`. Its `html()` builds the table and defines the columns for display, search, ordering, and export. `table()` selects both the query and engine, for example `Table::eloquent(User::query())`. The CSV button supplies the download filename. Register `DataTablesServiceProvider` once. The handler calls `UsersDataTable::render("buttons").await`, and the package resolves the request and passes the `html()` columns to the engine. If loading the source requires awaiting a result, return `Table::deferred(async { ... })` from `table()`. A page visit renders the named view. A request containing a DataTables `draw` or `action=csv` runs the service's data response on the same route.
+Put the query, column definitions, and HTML builder on a type implementing `DataTable`. Its `html()` builds the table and defines the columns for display, search, ordering, and export. `table()` selects both the query and engine, for example `Table::model(User::query())`. The CSV button supplies the download filename. Register `DataTablesServiceProvider` once. The handler calls `UsersDataTable::render("buttons").await`, and the package resolves the request and passes the `html()` columns to the engine. If loading the source requires awaiting a result, return `Table::deferred(async { ... })` from `table()`. A page visit renders the named view. A request containing a DataTables `draw` or `action=csv` runs the service's data response on the same route.
 
 The service provides `datatable_table` for the rendered table markup and `datatable_options` for its browser configuration. Set the builder's AJAX URL to the view's route. See `examples/sqlite/src/buttons_demo.rs` and `examples/sqlite/resources/views/buttons.html` for the Buttons service and its dedicated view.
 
@@ -130,15 +132,15 @@ From the repository root, run the demo with Cargo, SQLite, and OpenSSL installed
 ./demo
 ```
 
-The first launch seeds 100,000 users and a separate Editor table in `examples/sqlite/database/users.sqlite`. Later launches reuse the tables and preserve edits. The launcher configures local sessions and Debugbar. Press Ctrl+C to stop the server.
+The first launch seeds 100,000 users and a separate Editor table in `examples/sqlite/database/users.sqlite`. Later launches reuse the tables and preserve edits. The demo uses in-memory sessions. Press Ctrl+C to stop the server.
 
 Open the demo and switch data sources using the links above the table:
 
-- [Eloquent](http://127.0.0.1:18348/?source=eloquent) uses `/users/data`
+- [Model](http://127.0.0.1:18348/?source=model) uses `/users/data`
 - [Query Builder](http://127.0.0.1:18348/?source=query) uses `/users/query`
 - [Collection](http://127.0.0.1:18348/?source=collection) uses `/users/collection`
 
-Open the [Buttons Service demo](http://127.0.0.1:18348/buttons) for a single Eloquent example of server-side CSV export.
+Open the [Buttons Service demo](http://127.0.0.1:18348/buttons) for a server-side CSV export backed by a model query.
 
 The demo renders `resources/views/users.html` with Laravel Rust’s MiniJinja engine. The handler passes the builder’s escaped table markup with `with_html()`, and the page loads DataTables JavaScript and CSS from the official CDN.
 

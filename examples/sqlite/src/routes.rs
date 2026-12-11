@@ -7,7 +7,6 @@ pub(super) fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_providers(|providers| {
             providers.add(DataTablesServiceProvider);
-            providers.add(debugbar::DebugbarServiceProvider);
         })
         .with_routing(|routing, _| {
             routing.web(|routes| {

@@ -32,10 +32,16 @@ impl Table {
         )
     }
 
-    pub fn eloquent<M: Model + Serialize>(query: Builder<M>) -> impl TableSource {
+    /// Use a typed model query as the service's table source.
+    pub fn model<M: Model + Serialize>(query: Builder<M>) -> impl TableSource {
         DeferredTable(
-            move |request: DataTables| async move { request.eloquent(query).respond().await },
+            move |request: DataTables| async move { request.model(query).respond().await },
         )
+    }
+
+    /// Compatibility alias for [`Table::model`].
+    pub fn eloquent<M: Model + Serialize>(query: Builder<M>) -> impl TableSource {
+        Self::model(query)
     }
 
     pub fn query<T: FromRow + Serialize, M: Send>(query: Builder<M>) -> impl TableSource {
