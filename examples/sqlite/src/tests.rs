@@ -11,23 +11,61 @@ use laravel_datatables::{Column, DataTables};
 use super::*;
 
 fn test_app() -> Application {
-    sqlite_test_app(routes::configure())
+    database_test_app(routes::configure())
 }
 
-fn sqlite_test_app(builder: ApplicationBuilder) -> Application {
+fn database_test_app(builder: ApplicationBuilder) -> Application {
+    let url =
+        std::env::var("DATATABLES_TEST_DATABASE_URL").unwrap_or_else(|_| "sqlite::memory:".into());
     builder
-        .with_env("DB_CONNECTION", "sqlite")
-        .with_env("DATABASE_URL", "sqlite::memory:")
+        .with_env("DB_CONNECTION", "testing")
+        .with_env("DATABASE_URL", url)
+        // Temporary tables live on the connection that created them.
         .with_env("DB_MAX_CONNECTIONS", "1")
         .with_env("SESSION_DRIVER", "memory")
         .create()
 }
 
+async fn create_users() -> laravel::Result<()> {
+    db::default_connection()?
+        .schema()
+        .create("users", |table| {
+            table.temporary();
+            table.id();
+            table.string("name");
+        })
+        .await
+}
+
+async fn create_products() -> laravel::Result<()> {
+    db::default_connection()?
+        .schema()
+        .create("products", |table| {
+            table.temporary();
+            table.id();
+            table.string("sku");
+            table.big_integer("stock");
+        })
+        .await
+}
+
+async fn create_editor_users() -> laravel::Result<()> {
+    db::default_connection()?
+        .schema()
+        .create("editor_users", |table| {
+            table.temporary();
+            table.id();
+            table.string("name");
+            table.string("team");
+            table.string("attachment").default("");
+            table.string("deleted_at").nullable();
+        })
+        .await
+}
+
 #[laravel::test(app = test_app)]
 async fn database_sources_count_filter_and_page_in_sql(app: Application) -> laravel::Result<()> {
-    db::query!("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
-        .statement()
-        .await?;
+    create_users().await?;
     db::query!("INSERT INTO users VALUES (1, 'Alpha & Beta'), (2, 'Alpha'), (3, 'Other')")
         .statement()
         .await?;
@@ -62,11 +100,11 @@ async fn database_sources_count_filter_and_page_in_sql(app: Application) -> lara
             "{sql:?}"
         );
         assert!(
-            sql[1].contains("count(") && sql[1].contains(" like "),
+            sql[1].contains("count(") && sql[1].contains("like "),
             "{sql:?}"
         );
         assert!(
-            [" like ", " order by ", " desc", " limit ", " offset "]
+            ["like ", " order by ", " desc", " limit ", " offset "]
                 .into_iter()
                 .all(|clause| sql[2].contains(clause)),
             "{sql:?}"
@@ -105,7 +143,7 @@ fn product_columns() -> [Column; 2] {
 }
 
 fn products_app() -> Application {
-    sqlite_test_app(Application::configure().with_routing(|routing, _| {
+    database_test_app(Application::configure().with_routing(|routing, _| {
         routing.api_prefix("").api(|routes| {
             routes.get("/products/query", |table: DataTables| async move {
                 table
@@ -127,9 +165,7 @@ fn products_app() -> Application {
 
 #[laravel::test(app = products_app)]
 async fn database_paths_accept_other_models_and_columns(app: Application) -> laravel::Result<()> {
-    db::query!("CREATE TABLE products (id INTEGER PRIMARY KEY, sku TEXT, stock INTEGER)")
-        .statement()
-        .await?;
+    create_products().await?;
     db::query!("INSERT INTO products VALUES (1, 'AX-1', 4), (2, 'AX-2', 2), (3, 'BY-1', 1)")
         .statement()
         .await?;
@@ -192,9 +228,7 @@ async fn demo_options_include_client_column_definitions(app: Application) {
 async fn csv_exports_filtered_rows_beyond_the_current_page(
     app: Application,
 ) -> laravel::Result<()> {
-    db::query!("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
-        .statement()
-        .await?;
+    create_users().await?;
     db::query!("INSERT INTO users VALUES (1, 'Alpha, Beta'), (2, '=Alpha'), (3, 'Other')")
         .statement()
         .await?;
@@ -227,7 +261,7 @@ async fn csv_exports_filtered_rows_beyond_the_current_page(
         "{sql:?}"
     );
     assert!(
-        sql[0].contains(" like ") && sql[0].contains(" order by "),
+        sql[0].contains("like ") && sql[0].contains(" order by "),
         "{sql:?}"
     );
 
@@ -236,9 +270,7 @@ async fn csv_exports_filtered_rows_beyond_the_current_page(
 
 #[laravel::test(app = test_app)]
 async fn service_renders_view_json_and_csv_from_one_route(app: Application) -> laravel::Result<()> {
-    db::query!("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
-        .statement()
-        .await?;
+    create_users().await?;
     db::query!("INSERT INTO users VALUES (1, 'Ada'), (2, 'Grace')")
         .statement()
         .await?;
@@ -274,7 +306,7 @@ async fn service_renders_view_json_and_csv_from_one_route(app: Application) -> l
 }
 
 fn editor_test_app() -> Application {
-    sqlite_test_app(routes::configure().with_env("APP_ENV", "testing").with_env(
+    database_test_app(routes::configure().with_env("APP_ENV", "testing").with_env(
         "APP_KEY",
         "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
     ))
@@ -284,10 +316,8 @@ fn editor_test_app() -> Application {
 async fn editor_count_action_accepts_a_form_or_json_without_rows(
     app: Application,
 ) -> laravel::Result<()> {
-    db::query!("CREATE TABLE editor_users (id INTEGER PRIMARY KEY, deleted_at TEXT)")
-        .statement()
-        .await?;
-    db::query!("INSERT INTO editor_users (id) VALUES (1), (2)")
+    create_editor_users().await?;
+    db::query!("INSERT INTO editor_users (id, name, team) VALUES (1, 'Ada', 'Engineering'), (2, 'Grace', 'Research')")
         .statement()
         .await?;
     let page = app.get("/editor").await;
@@ -373,7 +403,7 @@ fn custom_actions_app() -> Application {
                 .action("edit", || async { "must use built-in edit" })
         }
     }
-    sqlite_test_app(Application::configure().with_routing(|routing, _| {
+    database_test_app(Application::configure().with_routing(|routing, _| {
         routing.api(|routes| {
             routes.post("/actions", TestEditor::process);
         });
@@ -382,9 +412,7 @@ fn custom_actions_app() -> Application {
 
 #[laravel::test(app = custom_actions_app)]
 async fn editor_respects_model_scope_and_plain_delete(app: Application) -> laravel::Result<()> {
-    db::query!("CREATE TABLE products (id INTEGER PRIMARY KEY, sku TEXT, stock INTEGER)")
-        .statement()
-        .await?;
+    create_products().await?;
     db::query!("INSERT INTO products VALUES (1,'Visible',1), (2,'Hidden',0)")
         .statement()
         .await?;
@@ -434,9 +462,7 @@ async fn named_handlers_receive_the_original_payload(app: Application) {
 async fn editor_posts_create_edit_remove_with_csrf_and_atomic_batches(
     app: Application,
 ) -> laravel::Result<()> {
-    db::query!("CREATE TABLE editor_users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, team TEXT NOT NULL, attachment TEXT NOT NULL DEFAULT '', deleted_at TEXT)")
-        .statement()
-        .await?;
+    create_editor_users().await?;
 
     let page = app.get("/editor").await;
     page.assert_ok().assert_see("Editor setup");
@@ -549,7 +575,7 @@ async fn editor_posts_create_edit_remove_with_csrf_and_atomic_batches(
         .assert_ok()
         .assert_json_path("recordsTotal", 0);
 
-    form()
+    let created = form()
         .form([
             ("action", "create"),
             ("data[0][name]", "Ada"),
@@ -559,14 +585,19 @@ async fn editor_posts_create_edit_remove_with_csrf_and_atomic_batches(
         ])
         .await
         .assert_ok()
-        .assert_json_path("data.0.id", 2)
-        .assert_json_path("data.1.id", 3);
+        .assert_json_path("data.0.name", "Ada")
+        .assert_json_path("data.1.name", "Grace")
+        .json();
+    // A rolled-back insert can still consume a sequence value.
+    let ada = created["data"][0]["id"].as_i64().unwrap();
+    let grace = created["data"][1]["id"].as_i64().unwrap();
+    assert_ne!(ada, grace);
 
     form()
         .form([
             ("action", "edit"),
-            ("data[2][team]", "Platform"),
-            ("data[3][team]", "Platform"),
+            (&format!("data[{ada}][team]"), "Platform"),
+            (&format!("data[{grace}][team]"), "Platform"),
         ])
         .await
         .assert_ok()
@@ -576,8 +607,8 @@ async fn editor_posts_create_edit_remove_with_csrf_and_atomic_batches(
     form()
         .form([
             ("action", "remove"),
-            ("data[2][id]", "2"),
-            ("data[3][id]", "3"),
+            (&format!("data[{ada}][id]"), &ada.to_string()),
+            (&format!("data[{grace}][id]"), &grace.to_string()),
         ])
         .await
         .assert_ok()
@@ -594,11 +625,7 @@ async fn editor_posts_create_edit_remove_with_csrf_and_atomic_batches(
 async fn editor_reads_restores_and_permanently_deletes_scoped_batches(
     app: Application,
 ) -> laravel::Result<()> {
-    db::query!(
-        "CREATE TABLE editor_users (id INTEGER PRIMARY KEY, name TEXT, team TEXT, attachment TEXT NOT NULL DEFAULT '', deleted_at TEXT)"
-    )
-    .statement()
-    .await?;
+    create_editor_users().await?;
     db::query!("INSERT INTO editor_users (id, name, team, deleted_at) VALUES (1, 'Ada', 'Engineering', NULL), (2, 'Grace', 'Research', '2026-01-01')").statement().await?;
     let page = app.get("/editor").await;
     let token = page
@@ -666,7 +693,7 @@ async fn editor_upload_attaches_a_file_to_a_user_and_can_clear_it(
     app: Application,
 ) -> laravel::Result<()> {
     use laravel::http::client::Attachment;
-    db::query!("CREATE TABLE editor_users (id INTEGER PRIMARY KEY, name TEXT, team TEXT, attachment TEXT NOT NULL DEFAULT '', deleted_at TEXT)").statement().await?;
+    create_editor_users().await?;
     let disk = laravel::storage::fake("public")?;
     let page = app.get("/editor").await;
     let token = page
@@ -784,9 +811,7 @@ async fn editor_rejects_invalid_form_actions_and_duplicate_fields(app: Applicati
 async fn a_draw_combines_column_filters_and_secondary_ordering(
     app: Application,
 ) -> laravel::Result<()> {
-    db::query!("CREATE TABLE products (id INTEGER PRIMARY KEY, sku TEXT, stock INTEGER)")
-        .statement()
-        .await?;
+    create_products().await?;
     db::query!("INSERT INTO products VALUES (1,'AX2',5),(2,'AX2',3),(3,'AX1',8),(4,'BX1',1)")
         .statement()
         .await?;
@@ -806,9 +831,7 @@ async fn a_draw_combines_column_filters_and_secondary_ordering(
 async fn formatted_sql_uses_typed_callbacks_and_preserves_the_original_model(
     _app: Application,
 ) -> laravel::Result<()> {
-    db::query!("CREATE TABLE products (id INTEGER PRIMARY KEY, sku TEXT, stock INTEGER)")
-        .statement()
-        .await?;
+    create_products().await?;
     db::query!("INSERT INTO products VALUES (1,'A&B',1),(2,'Z',4)")
         .statement()
         .await?;
@@ -889,7 +912,7 @@ async fn collection_formats_before_regex_search_and_natural_order(
 }
 
 fn post_draw_app() -> Application {
-    sqlite_test_app(Application::configure().with_routing(|routing, _| {
+    database_test_app(Application::configure().with_routing(|routing, _| {
         routing.api_prefix("").api(|routes| {
             routes.post("/draw", |mut request: laravel::http::Request| async move {
                 DataTables::from_http(&mut request)
@@ -922,9 +945,7 @@ async fn post_draw_reads_json_and_form_with_body_precedence(app: Application) {
 async fn count_overrides_skip_database_counts_and_config_controls_search(
     _app: Application,
 ) -> laravel::Result<()> {
-    db::query!("CREATE TABLE products (id INTEGER PRIMARY KEY, sku TEXT, stock INTEGER)")
-        .statement()
-        .await?;
+    create_products().await?;
     db::query!("INSERT INTO products VALUES (1,'sku-1',8),(2,'SKU-2',1),(3,'Xsku',8)")
         .statement()
         .await?;
@@ -949,7 +970,7 @@ async fn count_overrides_skip_database_counts_and_config_controls_search(
         .starts_with_search(true)
         .set_total_records(30)
         .set_filtered_records(10)
-        .model(Product::query())
+        .model(Product::query().order_by(Product::id.desc()))
         .to_json()
         .await?
         .0;

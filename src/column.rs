@@ -1,7 +1,5 @@
 use serde::{Serialize, Serializer};
 
-use super::escape_html;
-
 /// Shared column definition for DataTables and the SQL engines.
 ///
 /// `data` names a field in the JSON response. `name` names the server-side SQL column.
@@ -127,6 +125,7 @@ impl Column {
         self
     }
 
+    #[cfg(feature = "html")]
     pub(crate) fn header_title_attr(&self) -> Option<&str> {
         self.title_attr
     }
@@ -158,4 +157,45 @@ fn title_from_data(data: &str) -> String {
         previous_lowercase = character.is_lowercase() || character.is_numeric();
     }
     title
+}
+
+pub fn escape_html(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#039;"),
+            _ => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+// DataTables uses dots for nested fields and `\\.` for a literal dot in a key.
+pub(crate) fn data_path(data: &str) -> Vec<String> {
+    let mut path = Vec::new();
+    let mut part = String::new();
+    let mut chars = data.chars().peekable();
+    while let Some(character) = chars.next() {
+        match character {
+            '\\' if chars.next_if_eq(&'.').is_some() => part.push('.'),
+            '.' => path.push(std::mem::take(&mut part)),
+            _ => part.push(character),
+        }
+    }
+    path.push(part);
+    path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parses_nested_fields_with_literal_dots() {
+        assert_eq!(data_path("orders.0.total"), ["orders", "0", "total"]);
+        assert_eq!(data_path(r"person.first\.name"), ["person", "first.name"]);
+    }
 }

@@ -4,6 +4,12 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+default = ["sqlite"]
+sqlite = ["laravel/database-sqlite"]
+postgres = ["laravel/database-postgres"]
+mysql = ["laravel/database-mysql"]
+
 [dependencies]
-laravel = { workspace = true, features = ["database-sqlite", "minijinja"] }
+laravel = { workspace = true, features = ["minijinja"] }
 laravel-datatables-rust = { path = "../.." }

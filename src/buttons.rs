@@ -1,4 +1,7 @@
-//! CSV output for the DataTables response methods.
+//! Toolbar button definitions and server-side CSV exports.
+
+mod button;
+pub use button::Button;
 
 use laravel::{
     axum::{
@@ -9,7 +12,7 @@ use laravel::{
 };
 use serde::Serialize;
 
-use crate::Column;
+use crate::{Column, column::data_path};
 
 pub(crate) struct CsvExport<'a> {
     columns: Vec<(&'a Column, Vec<String>)>,
@@ -90,22 +93,6 @@ impl<'a> CsvExport<'a> {
     }
 }
 
-// DataTables uses dots for nested fields and `\\.` for a literal dot in a key.
-pub(crate) fn data_path(data: &str) -> Vec<String> {
-    let mut path = Vec::new();
-    let mut part = String::new();
-    let mut chars = data.chars().peekable();
-    while let Some(character) = chars.next() {
-        match character {
-            '\\' if chars.next_if_eq(&'.').is_some() => part.push('.'),
-            '.' => path.push(std::mem::take(&mut part)),
-            _ => part.push(character),
-        }
-    }
-    path.push(part);
-    path
-}
-
 fn write_field(csv: &mut String, index: usize, text: &str, is_text: bool) {
     if index > 0 {
         csv.push(',');
@@ -177,11 +164,5 @@ mod tests {
             "\u{feff}\"SKU\"\r\n\"'=A1\"\r\n"
         );
         Ok(())
-    }
-
-    #[test]
-    fn parses_nested_fields_with_literal_dots() {
-        assert_eq!(data_path("orders.0.total"), ["orders", "0", "total"]);
-        assert_eq!(data_path(r"person.first\.name"), ["person", "first.name"]);
     }
 }

@@ -3,35 +3,14 @@
 use std::future::Future;
 
 use laravel::{
-    axum::http::{HeaderValue, header},
     axum::response::{Html as HtmlResponse, IntoResponse, Response},
-    context::{self, Context},
-    http::{Next, Request, middleware},
     view::{Html, ViewData, view},
 };
 
+#[cfg(feature = "buttons")]
+use laravel::axum::http::{HeaderValue, header};
+
 use crate::{DataTables, TableSource, html::HtmlBuilder};
-
-const REQUEST_URI: &str = "laravel_datatables.request_uri";
-
-/// Capture the current request. `DataTablesServiceProvider` registers this automatically.
-#[middleware]
-pub async fn datatable_request(request: Request, next: Next) -> laravel::http::Response {
-    context::add_hidden(REQUEST_URI, request.uri().to_string());
-    next.run(request).await
-}
-
-pub(crate) fn request_uri() -> laravel::Result<String> {
-    if Context::current().is_some_and(|context| context.is_request())
-        && let Some(uri) = context::get_hidden(REQUEST_URI)
-    {
-        return Ok(uri);
-    }
-    Err(laravel::abort_with(
-        500,
-        "Register DataTablesServiceProvider to use DataTable services",
-    ))
-}
 
 /// A request-scoped service that owns the HTML, query, and table configuration.
 pub trait DataTable: Default + Send {
@@ -55,14 +34,16 @@ pub trait DataTable: Default + Send {
             let mut request = DataTables::current()?;
             let service = Self::from_request(&request)?;
             let html = service.html();
-            if request.expects_data() {
-                let disposition = if request.csv {
+            if request.parameter("draw").is_some() || request.wants_csv() {
+                #[cfg(feature = "buttons")]
+                let disposition = if request.wants_csv() {
                     html.csv_filename().map(csv_attachment).transpose()?
                 } else {
                     None
                 };
                 request.columns = html.into_columns();
-                let mut response = service.table().respond(request).await?;
+                let response = service.table().respond(request).await?;
+                #[cfg(feature = "buttons")]
                 if let Some(disposition) = disposition
                     && response.status().is_success()
                     && response
@@ -71,9 +52,11 @@ pub trait DataTable: Default + Send {
                         .and_then(|value| value.to_str().ok())
                         .is_some_and(|value| value.starts_with("text/csv"))
                 {
+                    let mut response = response;
                     response
                         .headers_mut()
                         .insert(header::CONTENT_DISPOSITION, disposition);
+                    return Ok(response);
                 }
                 return Ok(response);
             }
@@ -90,6 +73,7 @@ pub trait DataTable: Default + Send {
     }
 }
 
+#[cfg(feature = "buttons")]
 fn csv_attachment(filename: &str) -> laravel::Result<HeaderValue> {
     if filename.trim().is_empty()
         || !filename

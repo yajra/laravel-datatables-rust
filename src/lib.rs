@@ -1,8 +1,10 @@
 //! DataTables JSON responses for Laravel Rust models, query builders, and collections.
 #![forbid(unsafe_code)]
 
-mod buttons;
+#[cfg(feature = "buttons")]
+pub mod buttons;
 mod collection;
+mod column;
 mod config;
 pub use config::{
     ColumnList, ColumnsConfig, DataTablesConfig, JSON_PRETTY_PRINT, JsonConfig, SearchConfig,
@@ -13,18 +15,24 @@ pub use error::DataTablesError;
 mod output;
 mod request;
 pub use output::FormattedTable;
+#[cfg(feature = "editor")]
 pub mod editor;
+#[cfg(feature = "html")]
 pub mod html;
+mod provider;
+#[cfg(feature = "html")]
 mod service;
 mod table;
-pub use service::{DataTable, datatable_request};
+pub use provider::{DataTablesServiceProvider, datatable_request};
+#[cfg(feature = "html")]
+pub use service::DataTable;
 pub use table::{Table, TableSource};
 
 use std::collections::{BTreeMap, HashMap};
 
 pub use collection::{CollectionColumn, CollectionDataTable};
+pub use column::{Column, escape_html as escape};
 pub use database::{EloquentDataTable, ModelDataTable, QueryDataTable};
-pub use html::{Column, DataTablesServiceProvider, escape_html as escape};
 use laravel::axum::{
     extract::{FromRequestParts, Query},
     http::{StatusCode, Uri, request::Parts},
@@ -40,8 +48,6 @@ pub struct DataTables {
     length: i64,
     search: String,
     order: Vec<(usize, bool)>,
-    csv: bool,
-    draw_requested: bool,
     parameters: HashMap<String, String>,
     columns: Vec<Column>,
     options: Options,
@@ -63,7 +69,7 @@ impl<S: Send + Sync> FromRequestParts<S> for DataTables {
 impl DataTables {
     /// Read the current HTTP request captured by `DataTablesServiceProvider`.
     pub fn current() -> laravel::Result<Self> {
-        let uri = service::request_uri()?
+        let uri = provider::request_uri()?
             .parse::<Uri>()
             .map_err(|_| laravel::abort_with(400, "Invalid request URI"))?;
         let Query(query) = Query::<HashMap<String, String>>::try_from_uri(&uri)
@@ -107,8 +113,6 @@ impl DataTables {
             length,
             search: query.get("search[value]").cloned().unwrap_or_default(),
             order: order.into_values().collect(),
-            csv: query.get("action").is_some_and(|action| action == "csv"),
-            draw_requested: query.contains_key("draw"),
             parameters: query,
             columns: Vec::new(),
             options: Options::default(),
@@ -221,8 +225,9 @@ impl DataTables {
         }
     }
 
-    fn expects_data(&self) -> bool {
-        self.draw_requested || self.csv
+    #[cfg(any(feature = "buttons", feature = "html"))]
+    fn wants_csv(&self) -> bool {
+        cfg!(feature = "buttons") && self.parameter("action") == Some("csv")
     }
 
     /// Select the model or collection engine from its source type.

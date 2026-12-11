@@ -1,29 +1,12 @@
 //! HTML and client configuration for a DataTables table.
 
-mod buttons;
-mod column;
-
-pub use buttons::Button;
-pub use column::Column;
+#[cfg(feature = "buttons")]
+pub use crate::buttons::Button;
+pub use crate::{Column, DataTablesServiceProvider, column::escape_html};
 use serde::Serialize;
 
 /// JavaScript module that mounts the table and its optional toolbar.
 pub const SCRIPT: &str = include_str!("../public/datatables.js");
-
-/// Registers the bundled JavaScript and captures the current request for table services.
-pub struct DataTablesServiceProvider;
-
-impl laravel::foundation::ServiceProvider for DataTablesServiceProvider {
-    fn config(&self, config: &mut laravel::config::Config, env: &laravel::config::Env) {
-        config.discover(env!("CARGO_CRATE_NAME"), env);
-    }
-
-    fn register(&self, app: &mut laravel::container::Registrar) {
-        app.routing()
-            .assets("datatables", laravel::embed!("public"));
-        app.middleware().append(crate::service::datatable_request);
-    }
-}
 
 /// Builds the table markup and the serializable DataTables options.
 #[derive(Debug, Serialize)]
@@ -47,6 +30,7 @@ pub struct HtmlBuilder {
     length_menu: Vec<i32>,
     order: Vec<(usize, Direction)>,
     order_multi: bool,
+    #[cfg(feature = "buttons")]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     buttons: Vec<Button>,
 }
@@ -75,6 +59,7 @@ impl HtmlBuilder {
             length_menu: vec![10, 25, 50, 100],
             order: Vec::new(),
             order_multi: false,
+            #[cfg(feature = "buttons")]
             buttons: Vec::new(),
         }
     }
@@ -89,6 +74,7 @@ impl HtmlBuilder {
         self
     }
 
+    #[cfg(feature = "buttons")]
     pub(crate) fn csv_filename(&self) -> Option<&str> {
         self.buttons.iter().find_map(Button::csv_filename)
     }
@@ -107,6 +93,7 @@ impl HtmlBuilder {
         self
     }
 
+    #[cfg(feature = "buttons")]
     pub fn buttons(mut self, buttons: impl IntoIterator<Item = Button>) -> Self {
         self.buttons = buttons.into_iter().collect();
         self
@@ -195,21 +182,6 @@ impl HtmlBuilder {
         html.push_str("</table>");
         html
     }
-}
-
-pub fn escape_html(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&#039;"),
-            _ => escaped.push(character),
-        }
-    }
-    escaped
 }
 
 #[cfg(test)]
