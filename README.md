@@ -16,7 +16,7 @@ Use `default-features = false` for Core alone. Add only the components your appl
 
 ```toml
 [dependencies]
-laravel = { package = "laravel-rust", version = "=0.3.0", features = ["database-postgres"] }
+laravel = { package = "laravel-rust", version = "0.3.0", features = ["database-postgres"] }
 laravel-datatables-rust = { version = "0.3", default-features = false, features = ["editor"] }
 ```
 
