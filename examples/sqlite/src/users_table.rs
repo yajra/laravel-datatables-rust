@@ -32,7 +32,7 @@ fn table(endpoint: impl Into<String>) -> HtmlBuilder {
 }
 
 pub(super) async fn users(datatables: DataTables) -> laravel::Result<Json<Page<User>>> {
-    datatables.eloquent(query()).to_json().await
+    datatables.model(query()).to_json().await
 }
 
 pub(super) async fn users_query(datatables: DataTables) -> laravel::Result<Json<Page<User>>> {
@@ -47,7 +47,7 @@ pub(super) fn source_name(source: Option<&str>) -> &'static str {
     match source {
         Some("query") => "query",
         Some("collection") => "collection",
-        _ => "eloquent",
+        _ => "model",
     }
 }
 

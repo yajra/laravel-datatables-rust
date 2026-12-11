@@ -13,7 +13,10 @@ use crate::{Column, DataTables, Page, buttons::CsvExport};
 pub struct QueryEngine;
 pub struct ModelEngine;
 pub type QueryDataTable<M> = DatabaseTable<M, QueryEngine>;
-pub type EloquentDataTable<M> = DatabaseTable<M, ModelEngine>;
+/// A table backed by a Laravel model query.
+pub type ModelDataTable<M> = DatabaseTable<M, ModelEngine>;
+/// Compatibility alias for [`ModelDataTable`].
+pub type EloquentDataTable<M> = ModelDataTable<M>;
 
 type FilterColumn = Box<dyn Fn(&str) -> Condition + Send + Sync>;
 type OrderColumn<M> = Box<dyn Fn(Builder<M>, Direction) -> Builder<M> + Send + Sync>;
@@ -129,7 +132,7 @@ impl<M> QueryDataTable<M> {
     }
 }
 
-impl<M: Model + Serialize> EloquentDataTable<M> {
+impl<M: Model + Serialize> ModelDataTable<M> {
     /// Format the model rows after the database has selected the page.
     pub fn format(self) -> crate::FormattedTable<M> {
         crate::FormattedTable::new(

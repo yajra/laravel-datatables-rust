@@ -30,6 +30,6 @@ impl DataTable for UsersDataTable {
     }
 
     fn table(&self) -> impl TableSource {
-        Table::eloquent(User::query())
+        Table::model(User::query())
     }
 }

@@ -25,7 +25,7 @@
             </figure>
             <figure>
                 <figcaption>Table source</figcaption>
-                <pre class="example"><code>Table::eloquent(User::query())</code></pre>
+                <pre class="example"><code>Table::model(User::query())</code></pre>
             </figure>
             <figure>
                 <figcaption>Toolbar configuration</figcaption>
@@ -46,8 +46,8 @@ edition = "2024"
 [workspace]
 
 [dependencies]
-laravel = { package = "laravel-rust", version = "=0.1.4", default-features = false, features = ["database-sqlite", "minijinja"] }
-laravel-datatables = { path = ".." }{% endraw %}</code></pre>
+laravel = { package = "laravel-rust", version = "=0.3.0", default-features = false, features = ["database-sqlite", "minijinja"] }
+laravel-datatables-rust = { path = ".." }{% endraw %}</code></pre>
                 </figure>
                 <figure>
                     <figcaption>src/main.rs</figcaption>
@@ -82,7 +82,7 @@ impl DataTable for UsersDataTable {
     }
 
     fn table(&amp;self) -&gt; impl TableSource {
-        Table::eloquent(User::query())
+        Table::model(User::query())
     }
 }
 
