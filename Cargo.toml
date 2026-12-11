@@ -1,11 +1,15 @@
 [package]
-name = "laravel-datatables"
+name = "laravel-datatables-rust"
 version = "0.1.0"
 edition = "2024"
 description = "DataTables server-side responses for Laravel Rust"
 license = "MIT"
 repository = "https://github.com/yajra/laravel-datatables-rust"
-publish = false
+publish = ["crates-io"]
+include = ["src/**", "public/**", "README.md", "LICENSE.md"]
+
+[lib]
+name = "laravel_datatables"
 
 [workspace]
 members = ["examples/sqlite"]

@@ -7,4 +7,4 @@ publish = false
 [dependencies]
 debugbar-for-laravel-rust = "1.0.3"
 laravel = { workspace = true, features = ["database-sqlite", "minijinja"] }
-laravel-datatables = { path = "../.." }
+laravel-datatables-rust = { path = "../.." }

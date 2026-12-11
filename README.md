@@ -1,6 +1,6 @@
 # Laravel DataTables for Rust
 
-Serve server-side DataTables responses from Laravel Rust models, SQL query builders, and in-memory collections. This repository contains the Rust crate and a runnable SQLite example.
+Serve server-side DataTables responses from Laravel Rust models, SQL query builders, and in-memory collections. The Cargo package is `laravel-datatables-rust`. Import it in Rust as `laravel_datatables`.
 
 ```rust
 use laravel_datatables::{CollectionColumn, Column, DataTables};
