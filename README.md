@@ -186,3 +186,19 @@ cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
+
+## Publishing
+
+Pushes to `main` run the workspace checks. The publish workflow reads all Conventional Commits since the last stable crates.io release and applies the highest matching SemVer bump.
+
+| Commit | Bump | Starting from `0.1.0` |
+| --- | --- | --- |
+| `fix:`, `perf:`, or `revert:` | Patch | `0.1.1` |
+| `feat:` | Minor | `0.2.0` |
+| A breaking header such as `refactor!:` or a `BREAKING CHANGE:` footer | Major | `1.0.0` |
+
+Scopes such as `fix(editor):` work too. Other commits, including `docs:` and `ci:`, run the checks and skip publication. For squash merges, use a Conventional Commit as the squash commit title.
+
+In the crate’s [Trusted Publishing settings](https://crates.io/crates/laravel-datatables-rust/settings), register the GitHub repository `yajra/laravel-datatables-rust`, workflow filename `publish.yml`, and environment `crates-io`. The workflow uses a short-lived token. Its GitHub Actions token needs permission to push the version update in `Cargo.toml` and `Cargo.lock` to `main`.
+
+If a publish fails, choose **Re-run all jobs** on the failed run or start a new **Publish crate** run on `main`. Both options check out the current `main` and recalculate the version from the last successful publication.
