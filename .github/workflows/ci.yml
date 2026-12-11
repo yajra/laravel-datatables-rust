@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_call:
+    inputs:
+      commit:
+        description: Release commit to check
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Workspace checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - name: Test release version rules
+        run: python3 -B -m unittest discover -s .github/scripts
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - name: Test Core and each optional component
+        run: |
+          for component in '' html buttons editor; do
+            cargo test --locked -p laravel-datatables-rust --no-default-features \
+              --features "laravel/database-sqlite $component"
+          done
+
+  database:
+    name: Database (${{ matrix.driver }})
+    needs: check
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - driver: postgres
+            feature: postgres
+            image: postgres:17
+            port: 5432
+            health: pg_isready -U dt -d datatables
+          - driver: mysql
+            feature: mysql
+            image: mysql:8.4
+            port: 3306
+            health: mysqladmin ping -h 127.0.0.1
+          - driver: mariadb
+            feature: mysql
+            image: mariadb:11.4
+            port: 3306
+            health: healthcheck.sh --connect --innodb_initialized
+    services:
+      db:
+        image: ${{ matrix.image }}
+        ports:
+          - ${{ matrix.port }}:${{ matrix.port }}
+        env:
+          POSTGRES_DB: datatables
+          POSTGRES_USER: dt
+          POSTGRES_PASSWORD: testing
+          MYSQL_DATABASE: datatables
+          MYSQL_USER: dt
+          MYSQL_PASSWORD: testing
+          MYSQL_ROOT_PASSWORD: testing
+        options: >-
+          --health-cmd "${{ matrix.health }}"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - run: cargo test --locked -p datatables-sqlite-demo --no-default-features --features ${{ matrix.feature }}
+        env:
+          DATATABLES_TEST_DATABASE_URL: ${{ matrix.driver }}://dt:testing@127.0.0.1:${{ matrix.port }}/datatables

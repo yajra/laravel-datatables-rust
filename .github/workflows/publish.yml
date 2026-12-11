@@ -8,7 +8,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check:
+  plan:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -22,86 +22,35 @@ jobs:
           ref: main
           fetch-depth: 0
           persist-credentials: false
-      - name: Test release version rules
-        run: python3 -B -m unittest discover -s .github/scripts
       - name: Determine the next version
         id: plan
         run: |
           version=$(python3 .github/scripts/next_version.py)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - run: cargo fmt --all --check
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace
-      - name: Test Core and each optional component
-        run: |
-          for component in '' html buttons editor; do
-            cargo test --locked -p laravel-datatables-rust --no-default-features \
-              --features "laravel/database-sqlite $component"
-          done
 
-  database:
-    needs: check
-    runs-on: ubuntu-latest
+  check:
+    needs: plan
     permissions:
       contents: read
-    strategy:
-      matrix:
-        include:
-          - driver: postgres
-            feature: postgres
-            image: postgres:17
-            port: 5432
-            health: pg_isready -U dt -d datatables
-          - driver: mysql
-            feature: mysql
-            image: mysql:8.4
-            port: 3306
-            health: mysqladmin ping -h 127.0.0.1
-          - driver: mariadb
-            feature: mysql
-            image: mariadb:11.4
-            port: 3306
-            health: healthcheck.sh --connect --innodb_initialized
-    services:
-      db:
-        image: ${{ matrix.image }}
-        ports:
-          - ${{ matrix.port }}:${{ matrix.port }}
-        env:
-          POSTGRES_DB: datatables
-          POSTGRES_USER: dt
-          POSTGRES_PASSWORD: testing
-          MYSQL_DATABASE: datatables
-          MYSQL_USER: dt
-          MYSQL_PASSWORD: testing
-          MYSQL_ROOT_PASSWORD: testing
-        options: >-
-          --health-cmd "${{ matrix.health }}"
-          --health-interval 5s --health-timeout 5s --health-retries 30
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.check.outputs.commit }}
-          persist-credentials: false
-      - run: cargo test --locked -p datatables-sqlite-demo --no-default-features --features ${{ matrix.feature }}
-        env:
-          DATATABLES_TEST_DATABASE_URL: ${{ matrix.driver }}://dt:testing@127.0.0.1:${{ matrix.port }}/datatables
+    uses: ./.github/workflows/ci.yml
+    with:
+      commit: ${{ needs.plan.outputs.commit }}
 
   publish:
-    needs: [check, database]
-    if: needs.check.outputs.version != ''
+    needs: [plan, check]
+    if: needs.plan.outputs.version != ''
     runs-on: ubuntu-latest
     environment: crates-io
     permissions:
       contents: write
       id-token: write
     env:
-      VERSION: ${{ needs.check.outputs.version }}
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ needs.check.outputs.commit }}
+          ref: ${{ needs.plan.outputs.commit }}
       - name: Record the release version
         run: |
           sed -E "/^\[package\]$/,/^\[/ s/^version = \"[^\"]+\"/version = \"$VERSION\"/" Cargo.toml > Cargo.toml.next
