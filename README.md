@@ -191,7 +191,9 @@ cargo test --locked --workspace
 
 ## Publishing
 
-Pushes to `main` run the workspace checks. While the manifest is on `0.x`, the publish workflow reads all Conventional Commits since the latest published `0.x` release and applies the highest matching bump. Breaking changes advance the minor version during initial development.
+To start a release manually, open **Actions → Publish crate → Run workflow**, select `main`, and click **Run workflow**. The workflow runs the workspace checks before publishing.
+
+While the manifest is on `0.x`, the publish workflow reads all Conventional Commits since the latest published `0.x` release and applies the highest matching bump. Breaking changes advance the minor version during initial development.
 
 | Commit | Bump | Starting from `0.1.0` |
 | --- | --- | --- |
@@ -199,7 +201,7 @@ Pushes to `main` run the workspace checks. While the manifest is on `0.x`, the p
 | `feat:` | Minor | `0.2.0` |
 | A breaking header such as `refactor!:` or a `BREAKING CHANGE:` footer | Minor on `0.x` | `0.2.0` |
 
-Scopes such as `fix(editor):` work too. Other commits, including `docs:` and `ci:`, run the checks and skip publication. For squash merges, use a Conventional Commit as the squash commit title.
+Scopes such as `fix(editor):` work too. If the commits since the last release include only changes such as `docs:` and `ci:`, the manual run finishes after the checks. For squash merges, use a Conventional Commit as the squash commit title.
 
 In the crate’s [Trusted Publishing settings](https://crates.io/crates/laravel-datatables-rust/settings), register the GitHub repository `yajra/laravel-datatables-rust`, workflow filename `publish.yml`, and environment `crates-io`. The workflow uses a short-lived token. Its GitHub Actions token needs permission to push the version update in `Cargo.toml` and `Cargo.lock` to `main`.
 
