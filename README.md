@@ -236,7 +236,15 @@ DATATABLES_TEST_DATABASE_URL=postgres://localhost/datatables_test \
 
 ## Publishing
 
-To start a release manually, open **Actions → Publish crate → Run workflow**, select `main`, and click **Run workflow**. The workflow runs the workspace checks before publishing.
+Open **Actions → Publish crate → Run workflow**, select `main`, and leave `sync_only` unchecked. You can also run the workflow from the repository with the GitHub CLI.
+
+```sh
+gh workflow run publish.yml --ref main
+```
+
+The workflow runs the same workspace, feature, and database checks as pull requests. For a new version, it updates `Cargo.toml` and `Cargo.lock`, verifies the package with `cargo publish --dry-run`, pushes the version commit, and publishes to crates.io.
+
+**Sync GitHub Releases** then checks the archive against the crates.io checksum and confirms that its source commit matches the pushed commit. It tags that commit as `vX.Y.Z` and creates a [GitHub Release](https://github.com/yajra/laravel-datatables-rust/releases) with generated notes and a link to the published crate.
 
 While the manifest is on `0.x`, the publish workflow reads all Conventional Commits since the latest published `0.x` release and applies the highest matching bump. Breaking changes advance the minor version during initial development.
 
@@ -248,6 +256,18 @@ While the manifest is on `0.x`, the publish workflow reads all Conventional Comm
 
 Scopes such as `fix(editor):` work too. If the commits since the last release include only changes such as `docs:` and `ci:`, the manual run finishes after the checks. For squash merges, use a Conventional Commit as the squash commit title.
 
-In the crate’s [Trusted Publishing settings](https://crates.io/crates/laravel-datatables-rust/settings), register the GitHub repository `yajra/laravel-datatables-rust`, workflow filename `publish.yml`, and environment `crates-io`. The workflow uses a short-lived token. Its GitHub Actions token needs permission to push the version update in `Cargo.toml` and `Cargo.lock` to `main`.
+In the crate’s [Trusted Publishing settings](https://crates.io/crates/laravel-datatables-rust/settings), register the GitHub repository `yajra/laravel-datatables-rust`, workflow filename `publish.yml`, and environment `crates-io`. Only the publish job requests a short-lived crates.io token. GitHub Actions needs permission to push the version commit to `main` and create tags and releases.
 
-If a publish fails, choose **Re-run all jobs** on the failed run or start a new **Publish crate** run on `main`. Both options check out the current `main` and recalculate the version from the last successful publication.
+### Recover missing GitHub Releases
+
+If an upload times out, check the [crates.io index](https://index.crates.io/la/ra/laravel-datatables-rust) for the exact version first. Allow time for the index to update. If the upload failed before publication, start a new **Publish crate** run on `main`.
+
+If the version is already published, retry the failed **Sync GitHub Releases** job. To backfill all missing releases, check `sync_only` on `main` or run the following command.
+
+```sh
+gh workflow run publish.yml --ref main -f sync_only=true
+```
+
+This skips version planning, crate authentication, and upload. It checks stable, non-yanked versions up to the manifest's major version, oldest first. Each archive must identify a clean commit in the selected `main` history. If the index still lacks the manifest version, the job warns and syncs only visible versions. Run it again once the version appears.
+
+The sync reuses matching tags and preserves existing public releases and their notes. It stops for review before creating any tags if a tag conflicts or a matching release is a draft, is a prerelease, or has no tag.

@@ -1,5 +1,6 @@
 """Print the next release version, or nothing if main has no releasable commits."""
 
+import hashlib
 import io
 import json
 import re
@@ -7,33 +8,78 @@ import subprocess
 import tarfile
 import tomllib
 from pathlib import Path
+from urllib.error import HTTPError
 
 
 def fetch(url):
-    return subprocess.check_output(
-        ["curl", "--fail", "--silent", "--show-error", "--location", "--retry", "3", url]
-    )
+    response = subprocess.check_output([
+        "curl", "--silent", "--show-error", "--location", "--retry", "3",
+        "--max-time", "60", "--write-out", "\n%{http_code}", url,
+    ])
+    body, _, status = response.rpartition(b"\n")
+    if status != b"200":
+        raise HTTPError(url, int(status), "Registry download failed", {}, None)
+    return body
+
+
+def stable_versions(versions, manifest_major=None):
+    for version in versions:
+        if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+            parts = tuple(map(int, version.split(".")))
+            if manifest_major is None or parts[0] <= manifest_major:
+                yield parts
 
 
 def latest_version(versions, manifest_major):
     # Yanked versions still occupy their version number on crates.io.
-    stable = (
-        tuple(map(int, version.split(".")))
-        for version in versions
-        if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
-    )
-    return max(version for version in stable if version[0] <= manifest_major)
+    return max(stable_versions(versions, manifest_major), default=None)
+
+
+def index_path(name):
+    name = name.lower()
+    if len(name) <= 2:
+        return f"{len(name)}/{name}"
+    if len(name) == 3:
+        return f"3/{name[0]}/{name}"
+    return f"{name[:2]}/{name[2:4]}/{name}"
+
+
+def published_versions(name):
+    try:
+        index = fetch(f"https://index.crates.io/{index_path(name)}")
+    except HTTPError as error:
+        if error.code != 404:
+            raise
+        raise SystemExit(
+            f"{name} has no crates.io release. Publish the first version from a clean "
+            "commit and configure Trusted Publishing before running this workflow."
+        ) from None
+
+    return {row["vers"]: row for row in map(json.loads, index.splitlines())}
+
+
+def published_commit(name, version, checksum):
+    archive = f"{name}-{version}"
+    data = fetch(f"https://static.crates.io/crates/{name}/{archive}.crate")
+    if hashlib.sha256(data).hexdigest() != checksum:
+        raise SystemExit(f"Registry checksum mismatch for {archive}.")
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as crate:
+        try:
+            git = json.load(crate.extractfile(f"{archive}/.cargo_vcs_info.json"))["git"]
+        except KeyError:
+            raise SystemExit(f"{archive} has no source commit metadata.") from None
+    if git.get("dirty") or not re.fullmatch("[0-9a-f]{40}", git.get("sha1", "")):
+        raise SystemExit(f"{archive} must identify a clean Git commit.")
+    return git["sha1"]
 
 
 def published_release(name, manifest_major):
-    index = fetch(f"https://index.crates.io/{name[:2]}/{name[2:4]}/{name}")
-    versions = (json.loads(line)["vers"] for line in index.splitlines())
+    versions = published_versions(name)
     latest = latest_version(versions, manifest_major)
-    archive = f"{name}-" + ".".join(map(str, latest))
-    data = fetch(f"https://static.crates.io/crates/{name}/{archive}.crate")
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as crate:
-        vcs = json.load(crate.extractfile(f"{archive}/.cargo_vcs_info.json"))
-    return latest, vcs["git"]["sha1"]
+    if latest is None:
+        raise SystemExit(f"No compatible stable release of {name} exists on crates.io.")
+    version = ".".join(map(str, latest))
+    return latest, published_commit(name, version, versions[version]["cksum"])
 
 
 def next_version(version, messages):
