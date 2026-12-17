@@ -36,8 +36,8 @@ impl EditorActions {
     }
 
     pub fn action<T: 'static>(mut self, name: &'static str, handler: impl Handler<T>) -> Self {
-        self.handlers
-            .insert(name, handler.into_method_router(MethodFilter::POST));
+        let (router, _) = handler.into_method_router(MethodFilter::POST);
+        self.handlers.insert(name, router);
         self
     }
 }
