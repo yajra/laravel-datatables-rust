@@ -142,18 +142,32 @@ impl<M: Model + Serialize> ModelDataTable<M> {
             return;
         }
         let table = M::META.table;
-        for (key, name) in &mut self.request.parameters {
-            if (crate::field_index(key, "columns[", "][name]").is_some()
-                || crate::field_index(key, "columns[", "][data]").is_some())
-                && !self.request.options.config.columns.blacklist.contains(name)
-                && let Some((qualifier, _)) = name.split_once('.')
+        // Only the effective column name can select a callback. A data alias
+        // must not reassign a callback for a different name.
+        let mut renames = Vec::new();
+        let blacklist = &self.request.options.config.columns.blacklist;
+        for (index, field) in self.request.client_columns() {
+            let name = field.name;
+            if let Some((qualifier, column)) = name.split_once('.')
                 && qualifier != table
                 && qualifier.eq_ignore_ascii_case(table)
+                && !blacklist.iter().any(|s| s == name)
                 && laravel::db::default_connection()
                     .is_ok_and(|c| c.driver() == laravel::db::Driver::Sqlite)
             {
-                name.replace_range(..qualifier.len(), table);
+                renames.push((index, name.to_owned(), format!("{table}.{column}")));
             }
+        }
+        for (index, original, canonical) in renames {
+            if let Some(filter) = self.callbacks.filters.remove(&original) {
+                self.callbacks.filters.insert(canonical.clone(), filter);
+            }
+            if let Some(order) = self.callbacks.orders.remove(&original) {
+                self.callbacks.orders.insert(canonical.clone(), order);
+            }
+            self.request
+                .parameters
+                .insert(format!("columns[{index}][name]"), canonical);
         }
     }
 

@@ -1063,6 +1063,33 @@ async fn sqlite_model_qualifiers_use_declared_case(_app: Application) -> laravel
 }
 
 #[laravel::test(app = products_app)]
+async fn sqlite_model_qualifiers_preserve_callbacks(_app: Application) -> laravel::Result<()> {
+    if db::default_connection()?.driver() != db::Driver::Sqlite {
+        return Ok(());
+    }
+    create_products().await?;
+    db::query!("INSERT INTO products VALUES (1,'AX',4),(2,'BY',2),(3,'CZ',8)")
+        .statement()
+        .await?;
+    let name = "PrOdUcTs.sku";
+    let page = DataTables::from_input(json!({
+        "columns":[{"data":"sku","name":name,"search":{"value":"4","regex":true}}],
+        "order":[{"column":0,"dir":"asc"}]
+    }))?
+    .model(Product::query())
+    .filter_column(name, |term| {
+        db::col("stock").le(term.parse::<i64>().unwrap())
+    })
+    .order_column(name, |q, dir| q.order_by(db::col("stock").order(dir)))
+    .to_json()
+    .await?
+    .0;
+    assert_eq!(page.records_filtered, 2);
+    assert_eq!(page.data[0].sku, "BY");
+    Ok(())
+}
+
+#[laravel::test(app = products_app)]
 async fn sql_draws_preserve_full_counts_at_the_default_limit(
     app: Application,
 ) -> laravel::Result<()> {
