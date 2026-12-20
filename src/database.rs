@@ -135,6 +135,28 @@ impl<M> QueryDataTable<M> {
 }
 
 impl<M: Model + Serialize> ModelDataTable<M> {
+    // SQLite accepts mixed-case table qualifiers. Resolve browser names
+    // before checking model metadata, restricted columns and custom filters.
+    fn resolve_qualifiers(&mut self) {
+        if !self.request.columns.is_empty() {
+            return;
+        }
+        let table = M::META.table;
+        for (key, name) in &mut self.request.parameters {
+            if (crate::field_index(key, "columns[", "][name]").is_some()
+                || crate::field_index(key, "columns[", "][data]").is_some())
+                && !self.request.options.config.columns.blacklist.contains(name)
+                && let Some((qualifier, _)) = name.split_once('.')
+                && qualifier != table
+                && qualifier.eq_ignore_ascii_case(table)
+                && laravel::db::default_connection()
+                    .is_ok_and(|c| c.driver() == laravel::db::Driver::Sqlite)
+            {
+                name.replace_range(..qualifier.len(), table);
+            }
+        }
+    }
+
     /// Format the model rows after the database has selected the page.
     pub fn format(self) -> crate::FormattedTable<M> {
         crate::FormattedTable::new(
@@ -156,11 +178,13 @@ impl<M: Model + Serialize> ModelDataTable<M> {
     pub async fn respond(self) -> laravel::Result<Response> {
         #[cfg(feature = "buttons")]
         if self.request.wants_csv() {
-            let service = CsvExport::new(&self.request.columns)?;
+            let mut table = self;
+            table.resolve_qualifiers();
+            let service = CsvExport::new(&table.request.columns)?;
             let (query, _) = filter_and_order(
-                &self.request,
-                self.query,
-                self.callbacks,
+                &table.request,
+                table.query,
+                table.callbacks,
                 model_column::<M>,
                 M::META.key.name(),
             )?;
@@ -174,7 +198,8 @@ impl<M: Model + Serialize> ModelDataTable<M> {
         clippy::wrong_self_convention,
         reason = "to_json consumes the query and its one-shot callbacks"
     )]
-    pub async fn to_json(self) -> laravel::Result<Json<Page<M>>> {
+    pub async fn to_json(mut self) -> laravel::Result<Json<Page<M>>> {
+        self.resolve_qualifiers();
         let (query, total, filtered) = paginate(
             &self.request,
             self.query,
