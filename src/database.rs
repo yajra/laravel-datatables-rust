@@ -344,9 +344,8 @@ async fn filter_and_order<M>(
             return Err(crate::DataTablesError::InvalidColumnName(field.name.into()).into_error());
         }
         let real = automatic
-            && (relation.is_some()
-                || (!columns.is_empty() || known(field.name))
-                    && !request.options.computed.iter().any(|s| s == field.name));
+            && (relation.is_some() || !columns.is_empty() || known(field.name))
+            && !request.options.computed.iter().any(|s| s == field.name);
         field.searchable &= real || callbacks.filters.contains_key(field.name);
         field.orderable &= real || callbacks.orders.contains_key(field.name);
         sources.insert(field.name, source.unwrap_or_else(|| field.name.to_owned()));

@@ -129,6 +129,45 @@ async fn relation_filters_keep_parent_cardinality_and_order_only_matching_rows(
 }
 
 #[laravel::test(app = products_app)]
+async fn computed_relation_columns_require_explicit_sql_callbacks(
+    _app: Application,
+) -> laravel::Result<()> {
+    seed().await?;
+    for (custom, expected) in [(false, vec![1, 2, 3, 4, 5]), (true, vec![5, 1])] {
+        let mut table = DataTables::from_input(json!({
+            "columns": [{"data":"posts.title","search":{"value":"Ad"}}],
+            "order": [{"column":0,"dir":"desc"}]
+        }))?
+        .model(
+            Product::query()
+                .filter(Product::id.le(5))
+                .order_by(Product::id.asc()),
+        )
+        .relation(
+            "posts",
+            posts(),
+            "p.product_id",
+            "products.id",
+            [("title", "p.title")],
+        );
+        if custom {
+            table = table
+                .filter_column("posts.title", |term| db::col("sku").contains(term))
+                .order_column("posts.title", |q, dir| q.order_by(db::col("id").order(dir)));
+        }
+        let output = table
+            .format()
+            .add_column("posts.title", |row| row.sku.clone())
+            .to_array()
+            .await?;
+        let rows = output.get("data").unwrap().as_array().unwrap();
+        let ids: Vec<_> = rows.iter().map(|row| row["id"].as_i64().unwrap()).collect();
+        assert_eq!(ids, expected);
+    }
+    Ok(())
+}
+
+#[laravel::test(app = products_app)]
 async fn distinct_relation_pages_break_ties_with_the_parent_key(
     _app: Application,
 ) -> laravel::Result<()> {
