@@ -1,3 +1,6 @@
+mod permissions;
+mod relations;
+
 use std::sync::{Arc, Mutex};
 
 use laravel::{

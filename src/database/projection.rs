@@ -53,6 +53,7 @@ struct Source {
 
 #[derive(Default)]
 pub(super) struct Projection {
+    pub(super) distinct: bool,
     sources: HashMap<String, Vec<Source>>,
     wildcards: HashSet<String>,
     root: Option<(String, String)>,
@@ -104,6 +105,11 @@ impl Projection {
                         .any(|s| token.eq_ignore_ascii_case(s))
                         || mysql && mysql_modifier(token))
                 {
+                    if token.eq_ignore_ascii_case("distinct")
+                        || token.eq_ignore_ascii_case("distinctrow")
+                    {
+                        projection.distinct = true;
+                    }
                     continue;
                 }
             }
