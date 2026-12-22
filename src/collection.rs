@@ -526,6 +526,80 @@ mod tests {
         ]
     }
 
+    #[test]
+    fn default_limit_preserves_counts_and_respects_overrides() -> laravel::Result<()> {
+        use laravel::testing::prelude::json;
+        let page = |request: DataTables| {
+            request
+                .collection((0..101).collect::<Vec<_>>())
+                .to_json()
+                .map(|page| page.0)
+        };
+        for input in [
+            json!({}),
+            json!({"length":null}),
+            json!({"length":-1}),
+            json!({"start":0,"length":0}),
+            json!({"length":-2}),
+            json!({"length":101}),
+        ] {
+            let draw = page(DataTables::from_input(input)?)?;
+            assert_eq!(
+                (draw.records_total, draw.records_filtered, draw.data.len()),
+                (101, 101, 100)
+            );
+        }
+        let request = || DataTables::from_input(json!({"start":1}));
+        assert_eq!(page(request()?)?.data, (1..101).collect::<Vec<_>>());
+        assert_eq!(
+            page(request()?.configure(|c| c.max_length = Some(25)))?
+                .data
+                .len(),
+            25
+        );
+        assert_eq!(page(request()?.ignore_max_length())?.data.len(), 101);
+        assert_eq!(
+            page(DataTables::from_input(json!({"length":2}))?)?
+                .data
+                .len(),
+            2
+        );
+        assert_eq!(
+            page(DataTables::from_input(json!({"length":"bad"}))?)?
+                .data
+                .len(),
+            10
+        );
+        assert_eq!(
+            page(DataTables::from_input(json!({"start":0,"length":-1}))?.ignore_max_length())?
+                .data
+                .len(),
+            101
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "buttons")]
+    #[laravel::test]
+    async fn csv_includes_matches_beyond_the_default_page() -> laravel::Result<()> {
+        let request = DataTables::from_input(laravel::testing::prelude::json!({
+            "action":"csv", "start":5, "length":-1, "search":{"value":"Red"}
+        }))?;
+        let rows = (0..51).flat_map(|_| products()).collect::<Vec<_>>();
+        let response = request
+            .collection(rows)
+            .columns([CollectionColumn::from_column(
+                Column::new("title"),
+                |p: &Product| &p.title,
+            )])
+            .respond()?;
+        let body = laravel::axum::body::to_bytes(response.into_body(), 4096).await?;
+        let text = std::str::from_utf8(&body)?;
+        assert_eq!(text.lines().count(), 103);
+        assert!(!text.contains("Blue"));
+        Ok(())
+    }
+
     #[laravel::test]
     async fn csv_requests_export_only_with_buttons() -> laravel::Result<()> {
         let request = DataTables::from_input(laravel::testing::prelude::json!({"action": "csv"}))?;
@@ -550,7 +624,7 @@ mod tests {
         let request = DataTables {
             draw: 7,
             start: 0,
-            length: 1,
+            length: Some(1),
             search: "3 HAT".into(),
             order: vec![(1, true)],
             parameters: Default::default(),
@@ -577,7 +651,7 @@ mod tests {
         let request = DataTables {
             draw: 8,
             start: -1,
-            length: 1,
+            length: Some(1),
             search: "red".into(),
             order: vec![(1, false)],
             parameters: Default::default(),

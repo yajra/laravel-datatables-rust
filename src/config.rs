@@ -71,6 +71,7 @@ pub struct DataTablesConfig {
     pub columns: ColumnsConfig,
     #[section(default = JsonConfig::default())]
     pub json: JsonConfig,
+    #[section(default = 100)]
     pub max_length: Option<u64>,
     #[section(default = "DT_RowIndex")]
     pub index_column: String,

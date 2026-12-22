@@ -45,7 +45,7 @@ use serde::Serialize;
 pub struct DataTables {
     draw: i64,
     start: i64,
-    length: i64,
+    length: Option<i64>,
     search: String,
     order: Vec<(usize, bool)>,
     parameters: HashMap<String, String>,
@@ -90,11 +90,7 @@ impl DataTables {
                 .and_then(|value| value.trim().parse::<i64>().ok())
                 .unwrap_or(default)
         };
-        let length = if query.contains_key("start") && query.contains_key("length") {
-            integer("length", 10)
-        } else {
-            -1
-        };
+        let length = query.contains_key("length").then(|| integer("length", 10));
         let mut order = BTreeMap::new();
         for (key, value) in &query {
             let Some(position) = field_index(key, "order[", "][column]") else {
@@ -205,17 +201,13 @@ impl DataTables {
         if self.options.skip_paging {
             return None;
         }
-        let mut length = self.length;
-        if let Some(cap) = self.options.config.max_length.filter(|cap| *cap > 0) {
-            length = self
-                .parameter("length")
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(10);
+        let length = if let Some(cap) = self.options.config.max_length.filter(|cap| *cap > 0) {
             let cap = i64::try_from(cap).unwrap_or(i64::MAX);
-            if length < 1 || length > cap {
-                length = cap;
-            }
-        }
+            self.length.filter(|n| (1..=cap).contains(n)).unwrap_or(cap)
+        } else {
+            self.parameter("start")?;
+            self.length?
+        };
         page_window(start, length, filtered)
     }
 
