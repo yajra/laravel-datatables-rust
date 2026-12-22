@@ -72,7 +72,9 @@ The response is a `Page<T>` containing the selected model or row type. Its JSON 
 
 ## Server-side features
 
-A draw can combine global search, individual column searches, and multiple sort keys. Model and query tables apply them in SQL before pagination. Collections support regex column searches and natural ordering of text such as `Item2` and `Item10`. The draw uses the client’s searchable and orderable flags. Server column definitions and the configured column lists can restrict them further.
+A draw can combine global search, individual column searches, and multiple sort keys. Model and query tables apply them in SQL before pagination. Collections support natural ordering of text such as `Item2` and `Item10`. The draw uses the client’s searchable and orderable flags. Server column definitions and the configured column lists can restrict them further.
+
+As in [PHP DataTables 13.3.3](https://github.com/yajra/laravel-datatables/releases/tag/v13.3.3), collection searches treat client patterns as literal text by default. To accept Rust regular expressions on a field, use `datatables.allow_regex(["sku"]).collection(products).to_json()`. The client must also send `regex=true` for that column. For typed accessors, bind a server-defined field with `CollectionColumn::from_column(Column::new("sku"), |p: &Product| &p.sku)`. Patterns are limited to 256 bytes, each value to 4,096 bytes and all approved columns together to 1,000 match attempts per draw. Invalid patterns and exceeded limits return an error.
 
 Use `of` when the response needs computed columns or row metadata. It accepts a model builder or a vector. The closure receives the original row.
 
@@ -94,7 +96,7 @@ async fn users(datatables: DataTables) -> laravel::Result<Response> {
 | Capability | API |
 | --- | --- |
 | Shape rows | `add_column_at`, `edit_column`, `remove_column`, `only`, `add_index_column` |
-| Render HTML | Formatted responses escape strings by default and allow HTML in `action`. Use `raw_columns`, `merge_raw_columns`, or `escape_columns` for other fields. |
+| Render HTML | Formatted responses escape strings by default and allow HTML in `action`. Use `raw_columns`, `merge_raw_columns`, or `escape_columns` for other fields. Mark trusted nested HTML with its exact path, such as `posts.0.title`. Marking `posts` as raw leaves its children escaped. |
 | Set DataTables row metadata | `set_row_id`, `set_row_class`, their `_using` variants, `set_row_data`, `set_row_attr`, `add_row_data`, `add_row_attr` |
 | Customize SQL | Call `filter_column`, `order_column`, `filter`, or `order` on `datatables.model(query)` or `datatables.query(query)`. Follow with `.format()` for models or `.format::<Product>()` for a typed SQL result to customize its output. |
 | Control search and paging | Before choosing the source, call `smart`, `starts_with_search`, `set_multi_term`, `min_search_length`, `skip_auto_filter`, `skip_paging`, or `ignore_max_length`. Collections also accept `set_offset` for already-offset data. |
@@ -106,6 +108,12 @@ Register `DataTablesServiceProvider` to configure application defaults through `
 
 The model engine recognizes model columns automatically. A plain SQL builder continues to accept validated JS column names by default. Use `datatables.whitelist(["id", "sku"])` for a fixed allowlist. Both engines exclude `password` and `remember_token` from search and ordering by default. For regex column searches against SQL, supply a database-specific `filter_column` callback.
 
+Use `datatables.push_to_blacklist("users.email")` to keep the defaults and add a restriction. Matching is case-insensitive. A bare `email` restriction applies to all tables, while `users.email` blocks the unqualified name and leaves `contacts.email` available. SQL searches and ordering check both the alias and its selected source column. Use explicit filters and ordering callbacks for computed SQL expressions.
+
+For joins that select `*` or several table wildcards, bare names can require one lookup of the root table on the current default connection. Use qualified names such as `users.id` and `posts.title` to avoid that lookup, especially when the builder uses another connection.
+
+SQL draws accept `columns[i][columnControl]` for searchable fields. Text matches, numeric comparisons, null checks and dates combine with the global search. Date controls accept ISO dates and numeric PHP masks such as `d/m/Y`. A `search.value` array becomes a space-separated keyword. A nonempty `list` takes precedence. A custom `filter_column` receives the prepared pattern or comma-separated list.
+
 On MariaDB 10.8, case-sensitive search needs an explicit character set for the bound pattern. For example, this SKU filter matches the search term anywhere in the column. MariaDB 11.4 supports the built-in case-sensitive search.
 
 ```rust
@@ -115,7 +123,7 @@ On MariaDB 10.8, case-sensitive search needs an explicit character set for the b
 })
 ```
 
-The comparison baseline is [Rivervo’s 0.3.0 community port](https://github.com/rivervo/laravel-datatables/tree/v0.3.0). Its plain SQL engine requires an explicit column list. This package also supports the PHP workflow that resolves columns from JavaScript. Automatic relationship joins, SearchPanes, ColumnControl, and Scout integration are outside the core implemented by that release.
+The comparison baseline is [Rivervo’s 0.3.0 community port](https://github.com/rivervo/laravel-datatables/tree/v0.3.0). Its plain SQL engine requires an explicit column list. This package also supports the PHP workflow that resolves columns from JavaScript. Automatic relationship joins, SearchPanes, and Scout integration remain outside this implementation.
 
 ## HTML builder and buttons
 
