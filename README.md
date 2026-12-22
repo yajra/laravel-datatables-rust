@@ -12,14 +12,14 @@ Core is always available. It provides server-side processing for models, queries
 | `buttons` | Server-side CSV exports and toolbar button definitions. Enable `html` too to use `HtmlBuilder::buttons`. |
 | `editor` | Model-backed Editor actions, validation, and file uploads. |
 
-Use `laravel-datatables-rust` 0.4.x with Laravel 0.4.x. For Laravel 0.3.x, keep `laravel-datatables-rust` at 0.3.x.
+Use `laravel-datatables-rust` 0.5.x with Laravel 0.4.x for scoped to-many queries and Editor action permissions. DataTables 0.4.x also supports Laravel 0.4.x. For Laravel 0.3.x, keep `laravel-datatables-rust` at 0.3.x.
 
 Use `default-features = false` for Core alone. Add only the components your application uses. For example, this app uses Core and Editor with PostgreSQL.
 
 ```toml
 [dependencies]
 laravel = { package = "laravel-rust", version = "0.4.0", features = ["database-postgres"] }
-laravel-datatables-rust = { version = "0.4", default-features = false, features = ["editor"] }
+laravel-datatables-rust = { version = "0.5", default-features = false, features = ["editor"] }
 ```
 
 ### Database drivers
