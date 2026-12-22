@@ -315,7 +315,7 @@ async fn filter_and_order<M>(
                 .name
                 .strip_suffix(field.data)
                 .is_some_and(|s| s.ends_with('.'));
-        if !(policy.whitelist.contains(field.name)
+        if !(policy.whitelisted(field.name)
             || !columns.is_empty() && policy.whitelist.contains(field.data))
         {
             field.orderable = false;

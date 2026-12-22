@@ -1399,3 +1399,45 @@ async fn joined_wildcards_qualify_shared_columns_only(_app: Application) -> lara
     }
     Ok(())
 }
+
+#[laravel::test(app = products_app)]
+async fn qualified_sql_names_accept_leaf_whitelists(_app: Application) -> laravel::Result<()> {
+    create_products().await?;
+    db::query!("INSERT INTO products VALUES (1,'AX-1',4),(2,'AX-2',2),(3,'BY',8)")
+        .statement()
+        .await?;
+
+    for (name, allowed, blocked, expected) in [
+        ("products.sku", "sku", None, (2, 2)),
+        ("products.sku", "products.sku", None, (2, 2)),
+        ("products.sku", "other.sku", None, (3, 1)),
+        ("products.sku", "sku", Some("products.sku"), (3, 1)),
+        ("products.stock", "sku", None, (3, 1)),
+    ] {
+        let request = || {
+            DataTables::from_input(json!({
+                "columns": [{"data": "sku", "name": name, "search": {"value": "AX"}}],
+                "order": [{"column": 0, "dir": "desc"}]
+            }))
+            .map(|table| table.whitelist([allowed]).blacklist(blocked))
+        };
+        let query = request()?
+            .query(db::table("products").order_by(db::col("id").asc()))
+            .to_json::<Product>()
+            .await?
+            .0;
+        let model = request()?
+            .model(Product::query().order_by(Product::id.asc()))
+            .to_json()
+            .await?
+            .0;
+        for page in [query, model] {
+            assert_eq!(
+                (page.records_filtered, page.data[0].id),
+                expected,
+                "{name} with {allowed} and {blocked:?}"
+            );
+        }
+    }
+    Ok(())
+}

@@ -109,9 +109,15 @@ impl ColumnsConfig {
             .any(|s| matches(&s.to_lowercase()) || matches(&policy_name(s)))
     }
 
+    pub(crate) fn whitelisted(&self, name: &str) -> bool {
+        self.whitelist.contains(name)
+            || name
+                .rsplit_once('.')
+                .is_some_and(|(_, leaf)| self.whitelist.contains(leaf))
+    }
+
     pub(crate) fn allows(&self, name: &str) -> bool {
-        let leaf = name.rsplit('.').next().unwrap_or(name);
-        !self.denied(name) && (self.whitelist.contains(name) || self.whitelist.contains(leaf))
+        !self.denied(name) && self.whitelisted(name)
     }
 }
 
