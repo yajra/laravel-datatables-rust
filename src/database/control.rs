@@ -48,6 +48,11 @@ pub(super) fn from_request(request: &DataTables) -> BTreeMap<usize, Control<'_>>
 }
 
 impl Control<'_> {
+    pub(super) fn matches_null(&self) -> bool {
+        self.list.is_empty()
+            && (self.logic == "empty" || self.kind == "date" && self.logic == "notEqual")
+    }
+
     pub(super) fn condition(
         self,
         name: &str,

@@ -14,6 +14,7 @@ use crate::{Column, DataTables, Page};
 
 mod control;
 mod projection;
+mod relation;
 
 pub struct QueryEngine;
 pub struct ModelEngine;
@@ -28,6 +29,7 @@ type OrderColumn<M> = Box<dyn Fn(Builder<M>, Direction) -> Builder<M> + Send + S
 type Modify<M> = Box<dyn FnOnce(Builder<M>) -> Builder<M> + Send>;
 
 struct Callbacks<M> {
+    relations: relation::Relations,
     filters: std::collections::HashMap<String, FilterColumn>,
     orders: std::collections::HashMap<String, OrderColumn<M>>,
     filter: Option<Modify<M>>,
@@ -46,6 +48,7 @@ impl<M, E> DatabaseTable<M, E> {
             request,
             query,
             callbacks: Callbacks {
+                relations: Default::default(),
                 filters: Default::default(),
                 orders: Default::default(),
                 filter: None,
@@ -264,7 +267,7 @@ async fn paginate<M>(
 async fn filter_and_order<M>(
     request: &DataTables,
     mut query: Builder<M>,
-    callbacks: Callbacks<M>,
+    mut callbacks: Callbacks<M>,
     known: impl Fn(&str) -> bool,
     primary_key: &str,
 ) -> laravel::Result<(Builder<M>, bool)> {
@@ -322,7 +325,13 @@ async fn filter_and_order<M>(
             field.searchable = false;
             continue;
         }
-        let source = selected.resolve(field.name, policy);
+        let relation = callbacks.relations.get(field.name);
+        let source = match relation {
+            Some(relation) => relation
+                .source(field.name)
+                .filter(|source| !policy.denied(source)),
+            None => selected.resolve(field.name, policy),
+        };
         let automatic = source.is_some()
             && !policy.denied(field.name)
             && !(distinct_alias && policy.denied(field.data));
@@ -335,7 +344,7 @@ async fn filter_and_order<M>(
             return Err(crate::DataTablesError::InvalidColumnName(field.name.into()).into_error());
         }
         let real = automatic
-            && (!columns.is_empty() || known(field.name))
+            && (relation.is_some() || !columns.is_empty() || known(field.name))
             && !request.options.computed.iter().any(|s| s == field.name);
         field.searchable &= real || callbacks.filters.contains_key(field.name);
         field.orderable &= real || callbacks.orders.contains_key(field.name);
@@ -344,21 +353,24 @@ async fn filter_and_order<M>(
 
     let searchable: Vec<_> = fields.values().filter(|field| field.searchable).collect();
     let mut filtered_query = false;
-    let condition_for = |field: &str, term: &str| {
+    let mut condition_for = |field: &str, term: &str, column: bool| {
         if let Some(filter) = callbacks.filters.get(field) {
             return filter(term);
         }
         let pattern = request.options.config.search.pattern(term);
-        if request.options.config.search.case_insensitive {
+        let condition = if request.options.config.search.case_insensitive {
             col(&sources[field]).like(pattern)
         } else {
             col(&sources[field]).like_case_sensitive(pattern)
-        }
+        };
+        callbacks
+            .relations
+            .condition(field, condition, column, false)
     };
     for term in request.terms()? {
         let condition = searchable
             .iter()
-            .map(|field| condition_for(field.name, term))
+            .map(|field| condition_for(field.name, term, false))
             .reduce(|left, right| left | right);
         if let Some(condition) = condition {
             query = query.filter(condition);
@@ -370,7 +382,7 @@ async fn filter_and_order<M>(
             if field.regex && !callbacks.filters.contains_key(field.name) {
                 return Err(crate::DataTablesError::RegexNotSupported.into_error());
             }
-            query = query.filter(condition_for(field.name, field.keyword));
+            query = query.filter(condition_for(field.name, field.keyword, true));
             filtered_query = true;
         }
     }
@@ -379,11 +391,20 @@ async fn filter_and_order<M>(
         let Some(field) = fields.get(&index).filter(|field| field.searchable) else {
             continue;
         };
+        let matches_null = control.matches_null();
+        let filter = callbacks.filters.get(field.name);
         if let Some(condition) = control.condition(
             &sources[field.name],
-            callbacks.filters.get(field.name),
+            filter,
             request.options.config.search.case_insensitive,
         ) {
+            let condition = if filter.is_some() {
+                condition
+            } else {
+                callbacks
+                    .relations
+                    .condition(field.name, condition, true, matches_null)
+            };
             query = query.filter(condition);
             filtered_query = true;
         }
@@ -396,7 +417,23 @@ async fn filter_and_order<M>(
     if let Some(order) = callbacks.order {
         return Ok((order(query.unordered()), filtered_query));
     }
+    // PostgreSQL forbids ordering DISTINCT rows by an unselected expression.
+    // A one-source union keeps the builder's model, connection and eager loads.
+    // Restrict the outer query to the registered parent key before ordering.
+    if selected.distinct
+        && let Some(relation) = request.order.iter().find_map(|(index, _)| {
+            let field = fields.get(index)?;
+            if !field.orderable || callbacks.orders.contains_key(field.name) {
+                return None;
+            }
+            callbacks.relations.get(field.name)
+        })
+    {
+        query =
+            laravel::db::union([query.unordered()]).filter(col(&relation.parent_key).is_not_null());
+    }
     let mut ordered = false;
+    let mut parent_key = None;
     for &(index, ascending) in &request.order {
         if let Some(field) = fields.get(&index).filter(|field| field.orderable) {
             if !ordered {
@@ -414,6 +451,12 @@ async fn filter_and_order<M>(
                 );
                 continue;
             }
+            if let Some(relation) = callbacks.relations.get(field.name) {
+                let value = relation.first(&sources[field.name], ascending);
+                query = query.order_by(if ascending { value.asc() } else { value.desc() });
+                parent_key = Some(&relation.parent_key);
+                continue;
+            }
             let column = col(&sources[field.name]);
             query = query.order_by(if ascending {
                 column.asc()
@@ -421,6 +464,9 @@ async fn filter_and_order<M>(
                 column.desc()
             });
         }
+    }
+    if let Some(key) = parent_key {
+        query = query.order_by(col(key).asc());
     }
     Ok((query, filtered_query))
 }

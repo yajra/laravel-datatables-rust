@@ -1,5 +1,6 @@
 //! Server-side protocol for DataTables Editor mutations.
 
+mod permissions;
 mod request;
 mod upload;
 
@@ -9,6 +10,7 @@ use laravel::{
     axum::{
         Json,
         handler::Handler as _,
+        http::StatusCode,
         response::{IntoResponse, Response},
         routing::{MethodFilter, MethodRouter},
     },
@@ -19,6 +21,7 @@ use laravel::{
 };
 use serde::Serialize;
 
+pub use permissions::{EditorAbility, EditorPolicy, Permission};
 pub use request::EditorRequest;
 use request::{RowAction, Submission};
 
@@ -46,6 +49,8 @@ impl EditorActions {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EditorError {
+    #[serde(skip)]
+    denial: Option<(StatusCode, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -61,6 +66,7 @@ struct FieldError {
 impl EditorError {
     pub fn message(message: impl Into<String>) -> Self {
         Self {
+            denial: None,
             error: Some(message.into()),
             field_errors: Vec::new(),
         }
@@ -68,6 +74,7 @@ impl EditorError {
 
     pub fn field(name: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
+            denial: None,
             error: None,
             field_errors: vec![FieldError {
                 name: name.into(),
@@ -87,6 +94,23 @@ impl std::error::Error for EditorError {}
 
 impl IntoResponse for EditorError {
     fn into_response(self) -> Response {
+        if let Some((status, action)) = self.denial {
+            #[derive(Serialize)]
+            struct Denial {
+                action: String,
+                data: [(); 0],
+                error: Option<String>,
+            }
+            return (
+                status,
+                Json(Denial {
+                    action,
+                    data: [],
+                    error: self.error,
+                }),
+            )
+                .into_response();
+        }
         Json(self).into_response()
     }
 }
@@ -179,6 +203,21 @@ pub trait Editor {
         Ok(())
     }
 
+    /// Opt in to a policy for this editor. Missing abilities deny access.
+    fn policy() -> Option<EditorPolicy<Self::Model>> {
+        None
+    }
+
+    /// Override an action's default permission, even if no policy is configured.
+    fn action_permission(_action: &str) -> Option<Permission> {
+        None
+    }
+
+    /// Only explicit ability overrides may fall back to these named gates.
+    fn gates() -> EditorPolicy<Self::Model> {
+        EditorPolicy::new()
+    }
+
     fn custom_actions() -> EditorActions {
         EditorActions::new()
     }
@@ -198,75 +237,8 @@ pub trait Editor {
     fn process(request: EditorRequest) -> impl Future<Output = laravel::Result<Response>> + Send {
         async move {
             Self::authorize()?;
-            let (action, rows) = match request.0 {
-                Submission::Rows(action, rows) => (action, rows),
-                Submission::Upload(request) => return upload::handle::<Self>(request).await,
-                Submission::Read(ids) => {
-                    let keys = match ids
-                        .iter()
-                        .map(|id| row_key::<Self::Model>(id))
-                        .collect::<Result<Vec<_>, _>>()
-                    {
-                        Ok(keys) => keys,
-                        Err(error) => return Ok(error.into_response()),
-                    };
-                    let data = if keys.is_empty() {
-                        Vec::new()
-                    } else {
-                        Self::active_query()
-                            .filter(db::col(Self::Model::META.key.name()).is_in(keys))
-                            .get()
-                            .await?
-                            .into_iter()
-                            .map(EditorRow::from)
-                            .collect()
-                    };
-                    return Ok(Json(EditorResponse {
-                        action: "read",
-                        data,
-                    })
-                    .into_response());
-                }
-                Submission::Custom(name, request) => {
-                    return match Self::custom_actions().handlers.remove(name.as_str()) {
-                        Some(handler) => Ok(handler.call(request, ()).await),
-                        None => {
-                            Ok(EditorError::message("Unsupported Editor action").into_response())
-                        }
-                    };
-                }
-            };
-            let connection = match Self::Model::META.connection {
-                Some(name) => db::connection(name)?,
-                None => db::default_connection()?,
-            };
-            let columns: Vec<_> = Self::columns().into_iter().collect();
-            let result = connection
-                .transaction(async |_| {
-                    let mut data = Vec::new();
-                    for (id, mut fields) in rows {
-                        for value in fields.values_mut() {
-                            *value = value.trim().to_owned();
-                        }
-                        if let Some(model) =
-                            change_row::<Self>(action, &id, &fields, &columns).await?
-                        {
-                            data.push(EditorRow::from(model));
-                        }
-                    }
-                    let action = match action {
-                        RowAction::Create => "create",
-                        RowAction::Edit => "edit",
-                        RowAction::Remove => "remove",
-                        RowAction::Restore => "restore",
-                        RowAction::ForceDelete => "forceDelete",
-                    };
-                    Ok(EditorResponse { action, data })
-                })
-                .await;
-
-            match result {
-                Ok(response) => Ok(Json(response).into_response()),
+            match dispatch::<Self>(request).await {
+                Ok(response) => Ok(response),
                 Err(error) => {
                     if let Some(error) = error.downcast_ref::<EditorError>() {
                         return Ok(error.clone().into_response());
@@ -276,6 +248,89 @@ pub trait Editor {
             }
         }
     }
+}
+
+async fn dispatch<E: Editor + ?Sized>(
+    EditorRequest(submission, context): EditorRequest,
+) -> laravel::Result<Response> {
+    let (action, rows) = match submission {
+        Submission::Rows(action, rows) => (action, rows),
+        Submission::Upload(request) => {
+            permissions::resolve::<E>("upload")
+                .check(&context, None)
+                .await?;
+            return upload::handle::<E>(request).await;
+        }
+        Submission::Read(ids) => {
+            let rule = permissions::resolve::<E>("read");
+            if matches!(rule, permissions::Rule::Disabled(_)) {
+                rule.check(&context, None).await?;
+            }
+            let keys = ids
+                .iter()
+                .map(|id| row_key::<E::Model>(id))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut data = Vec::new();
+            if !keys.is_empty() {
+                let models = E::active_query()
+                    .filter(db::col(E::Model::META.key.name()).is_in(keys))
+                    .get()
+                    .await?;
+                for model in models {
+                    rule.check(&context, Some(&model)).await?;
+                    data.push(EditorRow::from(model));
+                }
+            }
+            return Ok(Json(EditorResponse {
+                action: "read",
+                data,
+            })
+            .into_response());
+        }
+        Submission::Custom(name, request) => {
+            let handler = E::custom_actions()
+                .handlers
+                .remove(name.as_str())
+                .ok_or_else(|| EditorError::message("Unsupported Editor action"))?;
+            permissions::resolve::<E>(&name)
+                .check(&context, None)
+                .await?;
+            return Ok(handler.call(request, ()).await);
+        }
+    };
+    let rule = permissions::resolve::<E>(action.name());
+    if action == RowAction::Create || matches!(rule, permissions::Rule::Disabled(_)) {
+        rule.check(&context, None).await?;
+    }
+    if rows.is_empty() {
+        return Err(EditorError::message("No Editor rows were submitted").into());
+    }
+    let connection = match E::Model::META.connection {
+        Some(name) => db::connection(name)?,
+        None => db::default_connection()?,
+    };
+    let columns: Vec<_> = E::columns().into_iter().collect();
+    let data = connection
+        .transaction(async |_| {
+            let mut data = Vec::new();
+            for (id, mut fields) in rows {
+                for value in fields.values_mut() {
+                    *value = value.trim().to_owned();
+                }
+                if let Some(model) =
+                    change_row::<E>(action, &id, &fields, &columns, &rule, &context).await?
+                {
+                    data.push(EditorRow::from(model));
+                }
+            }
+            Ok(data)
+        })
+        .await?;
+    Ok(Json(EditorResponse {
+        action: action.name(),
+        data,
+    })
+    .into_response())
 }
 
 fn by_key<M: Model>(query: db::Builder<M>, key: M::Key) -> db::Builder<M> {
@@ -291,6 +346,8 @@ async fn change_row<E: Editor + ?Sized>(
     id: &str,
     fields: &EditorFields,
     columns: &[EditorColumn<E::Model>],
+    rule: &permissions::Rule<'_, E::Model>,
+    context: &laravel::http::Request,
 ) -> laravel::Result<Option<E::Model>> {
     let key = match action {
         RowAction::Create => {
@@ -307,6 +364,7 @@ async fn change_row<E: Editor + ?Sized>(
                 .first()
                 .await?
                 .ok_or_else(unavailable)?;
+            rule.check(context, Some(&model)).await?;
             let values = writable_values(columns, fields, E::DELETED_AT)?;
             validate(E::edit_rules(&model), fields).await?;
             UpdateBuilder::new(&mut model).fill(values).await?;
@@ -321,6 +379,7 @@ async fn change_row<E: Editor + ?Sized>(
                 .first()
                 .await?
                 .ok_or_else(unavailable)?;
+            rule.check(context, Some(&model)).await?;
             validate(E::edit_rules(&model), fields).await?;
             laravel::model::__update_values(
                 &model,
@@ -341,6 +400,7 @@ async fn change_row<E: Editor + ?Sized>(
                 .first()
                 .await?
                 .ok_or_else(unavailable)?;
+            rule.check(context, Some(&model)).await?;
             validate(E::remove_rules(&model), fields).await?;
             if let (RowAction::Remove, Some(column)) = (action, E::DELETED_AT) {
                 laravel::model::__update_values(
@@ -404,6 +464,7 @@ async fn validate(rules: Rules, fields: &EditorFields) -> laravel::Result<()> {
         Ok(()) => Ok(()),
         Err(ValidationError::Failed(error)) => Err(error),
         Err(ValidationError::Invalid(errors)) => Err(EditorError {
+            denial: None,
             error: None,
             field_errors: errors
                 .errors()

@@ -125,6 +125,21 @@ On MariaDB 10.8, case-sensitive search needs an explicit character set for the b
 
 The comparison baseline is [Rivervo’s 0.3.0 community port](https://github.com/rivervo/laravel-datatables/tree/v0.3.0). Its plain SQL engine requires an explicit column list. This package also supports the PHP workflow that resolves columns from JavaScript. Automatic relationship joins, SearchPanes, and Scout integration remain outside this implementation.
 
+### To-many relations
+
+As in [PHP Core 13.3.4](https://github.com/yajra/laravel-datatables/releases/tag/v13.3.4), a search or sort on a to-many relation returns each parent once. Register a public path, related query, foreign key, unique parent key and allowed fields on the model or query builder.
+
+```rust
+datatables.model(Product::query())
+    .relation("reviews", db::table("reviews as r").filter(db::col("r.visible").eq(true)),
+        "r.product_id", "products.id", [("title", "r.title")])
+    .to_json().await
+```
+
+Use `reviews.title` in the request. Laravel keeps eager-load constraints private, so supply the same tenant, visibility and soft-delete conditions when registering a relation. A nested path such as `teams.roles` can use a query joined through a pivot. Qualify keys with the actual table names or aliases. Use ordinary qualified columns for existing joins that intentionally return one row per match.
+
+Column searches and ColumnControl filters also restrict which related rows determine the order. Ascending order uses the lowest matching non-null value and descending order uses the highest. The parent key breaks ties after all requested columns. An `empty` filter includes parents with no related rows.
+
 ## HTML builder and buttons
 
 ```rust
@@ -216,6 +231,34 @@ For soft deletes, add a nullable timestamp column and set `const DELETED_AT: Opt
 Pass the Editor instance to the browser helper as `mountDataTable(element, options, { editor })`. Editor buttons use DataTables Select by default. Use `Button::duplicate_single()` and `Button::force_delete_single()` when exactly one row must be selected. For checkboxes, pass `selectedRows: table => ...` returning the selected row nodes.
 
 Implement `upload_rules(field)` to enable each upload field and set its Laravel file rules. In the demo, the **Attachment** field inside Editor’s create and edit forms accepts PNG, JPEG, and PDF files up to 2 MiB. Editor uploads the file immediately. Saving the form writes its ID to `editor_users.attachment`. Reopen the row to view, replace, or clear the attachment. The default destination is the `editor` directory on the `public` storage disk. Override `UPLOAD_DISK` or `UPLOAD_DIRECTORY` to use another publicly URL-addressable location.
+
+### Editor permissions
+
+[PHP Editor 13.1.0](https://github.com/yajra/laravel-datatables-editor/releases/tag/v13.1.0) adds per-editor policies and per-action overrides. Checks are opt-in. Keep authentication middleware and the request-wide `authorize()` hook. The following methods belong in an `Editor` implementation that uses `Member` as its model.
+
+```rust
+fn policy() -> Option<EditorPolicy<Member>> {
+    Some(EditorPolicy::<Member>::new().ability("update", |request, row| {
+        Box::pin(async move {
+            let actor = request.user::<User>().await?;
+            Ok(actor.zip(row).is_some_and(|(user, record)| user.id == record.id).into())
+        })
+    }))
+}
+
+fn action_permission(action: &str) -> Option<Permission> {
+    match action {
+        "read" => Some(Permission::Allow),
+        "remove" => Some(Permission::Deny),
+        "edit" => Some(Permission::Ability("update")),
+        _ => None,
+    }
+}
+```
+
+Import `EditorPolicy` and `Permission` from `laravel_datatables::editor`. With a policy, `read`, `edit` and `remove` use `view`, `update` and `delete`. Other actions use their own names, including `restore`, `forceDelete`, `create`, `upload` and registered custom handlers. Missing abilities deny access. Only an explicit `Permission::Ability` can fall back to a named check from `gates()` when the policy lacks that ability. Without a policy, only mapped actions are checked.
+
+The request context carries the route's authentication guard. Create, upload and custom actions receive `None` before validation, storage or dispatch. Custom handlers authorize records they load. Row checks receive the original scoped record before changes. Return a `laravel::auth::Access` denial for an Editor error with an HTTP status, an escaped message and empty data. Denying any row rolls back the batch.
 
 ### Custom Editor actions
 

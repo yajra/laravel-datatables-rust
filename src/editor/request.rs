@@ -20,10 +20,22 @@ pub(super) enum RowAction {
     ForceDelete,
 }
 
+impl RowAction {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Create => "create",
+            Self::Edit => "edit",
+            Self::Remove => "remove",
+            Self::Restore => "restore",
+            Self::ForceDelete => "forceDelete",
+        }
+    }
+}
+
 pub(super) type EditorRows = BTreeMap<String, EditorFields>;
 
 /// An Editor POST, extracted by Laravel before dispatch.
-pub struct EditorRequest(pub(super) Submission);
+pub struct EditorRequest(pub(super) Submission, pub(super) laravel::http::Request);
 
 pub(super) enum Submission {
     Rows(RowAction, EditorRows),
@@ -78,20 +90,45 @@ type WireFields = BTreeMap<String, WireValue>;
 #[serde(untagged)]
 enum WireRows {
     Indexed(Vec<WireFields>),
-    ById(BTreeMap<String, WireFields>),
+    ById(BTreeMap<String, KeyedRow>),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum KeyedRow {
+    Fields(WireFields),
+    // PHP encodes an empty row for a delete or restore as [].
+    Empty([(); 0]),
 }
 
 impl WireRows {
-    fn into_rows(self) -> EditorRows {
+    fn into_rows(self, action: RowAction) -> Result<EditorRows, EditorError> {
         let rows = match self {
             Self::Indexed(rows) => rows
                 .into_iter()
                 .enumerate()
                 .map(|(i, row)| (i.to_string(), row))
-                .collect(),
-            Self::ById(rows) => rows,
+                .collect::<BTreeMap<_, _>>(),
+            Self::ById(rows) => rows
+                .into_iter()
+                .map(|(id, row)| {
+                    let fields = match row {
+                        KeyedRow::Fields(fields) => fields,
+                        KeyedRow::Empty([])
+                            if !matches!(action, RowAction::Create | RowAction::Edit) =>
+                        {
+                            WireFields::new()
+                        }
+                        KeyedRow::Empty([]) => {
+                            return Err(EditorError::message("Invalid Editor rows"));
+                        }
+                    };
+                    Ok((id, fields))
+                })
+                .collect::<Result<_, _>>()?,
         };
-        rows.into_iter()
+        Ok(rows
+            .into_iter()
             .map(|(id, fields)| {
                 let fields = fields
                     .into_iter()
@@ -99,7 +136,7 @@ impl WireRows {
                     .collect();
                 (id, fields)
             })
-            .collect()
+            .collect())
     }
 }
 
@@ -107,16 +144,23 @@ impl<S: Send + Sync> FromRequest<S> for EditorRequest {
     type Rejection = EditorError;
 
     async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
-        if request
-            .headers()
+        // Keep the route's guard and extensions available for policy checks.
+        // The original body belongs to the upload or custom action handler.
+        let (parts, body) = request.into_parts();
+        let context =
+            laravel::http::Request::from_http(Request::from_parts(parts.clone(), Body::empty()));
+        if parts
+            .headers
             .get("content-type")
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.split(';').next())
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("multipart/form-data"))
         {
-            return Ok(Self(Submission::Upload(request)));
+            return Ok(Self(
+                Submission::Upload(Request::from_parts(parts, body)),
+                context,
+            ));
         }
-        let (parts, body) = request.into_parts();
         let body = to_bytes(body, MAX_BODY_BYTES).await.map_err(|_| {
             EditorError::message("Editor submission exceeds the body limit or could not be read")
         })?;
@@ -151,7 +195,7 @@ impl<S: Send + Sync> FromRequest<S> for EditorRequest {
             "remove" => RowAction::Remove,
             "restore" => RowAction::Restore,
             "forceDelete" => RowAction::ForceDelete,
-            "upload" => return Ok(Self(Submission::Upload(request()))),
+            "upload" => return Ok(Self(Submission::Upload(request()), context)),
             "read" => {
                 let ids: Vec<String> = if let Some(pairs) = pairs {
                     pairs
@@ -177,13 +221,13 @@ impl<S: Send + Sync> FromRequest<S> for EditorRequest {
                 if ids.len() > MAX_ROWS {
                     return Err(EditorError::message("Too many Editor rows"));
                 }
-                return Ok(Self(Submission::Read(ids)));
+                return Ok(Self(Submission::Read(ids), context));
             }
             _ => {
-                return Ok(Self(Submission::Custom(
-                    name,
-                    Request::from_parts(parts, Body::from(body)),
-                )));
+                return Ok(Self(
+                    Submission::Custom(name, Request::from_parts(parts, Body::from(body))),
+                    context,
+                ));
             }
         };
         let rows = match pairs {
@@ -191,12 +235,9 @@ impl<S: Send + Sync> FromRequest<S> for EditorRequest {
             None => {
                 let Json(input) = Json::<RowsInput>::from_bytes(&body)
                     .map_err(|_| EditorError::message("Invalid Editor rows"))?;
-                input.data.into_rows()
+                input.data.into_rows(action)?
             }
         };
-        if rows.is_empty() {
-            return Err(EditorError::message("No Editor rows were submitted"));
-        }
         if rows.len() > MAX_ROWS {
             return Err(EditorError::message("Too many Editor rows"));
         }
@@ -210,7 +251,7 @@ impl<S: Send + Sync> FromRequest<S> for EditorRequest {
         }) {
             return Err(EditorError::message("Invalid Editor row or field"));
         }
-        Ok(Self(Submission::Rows(action, rows)))
+        Ok(Self(Submission::Rows(action, rows), context))
     }
 }
 
