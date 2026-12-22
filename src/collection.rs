@@ -16,6 +16,10 @@ use crate::{Column, DataTables, Page};
 type Compare<T> = dyn Fn(&T, &T) -> Ordering + Send + Sync;
 type SearchText<T> = dyn Fn(&T) -> String + Send + Sync;
 
+const REGEX_PATTERN_BYTES: usize = 256;
+const REGEX_SUBJECT_BYTES: usize = 4096;
+const REGEX_MATCH_LIMIT: usize = 1000;
+
 /// A typed field accessor in the same position as its client-side column.
 pub struct CollectionColumn<T> {
     compare: Box<Compare<T>>,
@@ -87,6 +91,12 @@ impl<T: Serialize> CollectionDataTable<T> {
                 accessor.set_definition(definition.clone());
             }
         }
+        self
+    }
+
+    /// Approve exact collection data paths for client regex searches.
+    pub fn allow_regex(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.request = self.request.allow_regex(names);
         self
     }
 
@@ -166,6 +176,12 @@ impl<T: Serialize> CollectionDataTable<T> {
         } = self;
         let total = rows.len();
         request.record_total(request.options.total.unwrap_or(total));
+        if request.options.regex_columns.contains("") {
+            return Err(laravel::abort_with(
+                400,
+                "Regex columns must be non-empty strings.",
+            ));
+        }
         if columns.is_empty() {
             let rows = filter_client_columns(&request, rows)?;
             return Ok((request, total, rows));
@@ -178,7 +194,14 @@ impl<T: Serialize> CollectionDataTable<T> {
                 if let Some(definition) = &column.definition {
                     client.name = definition.name;
                     client.data = definition.data;
+                } else {
+                    // An anonymous accessor has no server-defined path to approve.
+                    client.regex = false;
                 }
+                let policy = &request.options.config.columns;
+                let allowed = policy.allows(client.name) && !policy.denied(client.data);
+                client.searchable &= column.searchable && allowed;
+                client.orderable &= column.orderable && allowed;
                 (column, client)
             })
             .collect();
@@ -187,22 +210,13 @@ impl<T: Serialize> CollectionDataTable<T> {
             .iter()
             .filter_map(|&(i, ascending)| {
                 let (column, client) = fields.get(i)?;
-                (column.orderable
-                    && client.orderable
-                    && request.options.config.columns.allows(client.name))
-                .then_some((*column, ascending))
+                client.orderable.then_some((*column, ascending))
             })
             .collect::<Vec<_>>();
         let searchable = fields
             .iter()
-            .filter(|(column, client)| {
-                column.searchable
-                    && client.searchable
-                    && request.options.config.columns.allows(client.name)
-            })
-            .map(|(column, client)| {
-                Ok((*column, ColumnSearch::new(client, &request.options.config)?))
-            })
+            .filter(|(_, client)| client.searchable)
+            .map(|(column, client)| Ok((*column, ColumnSearch::new(client, &request.options)?)))
             .collect::<laravel::Result<Vec<_>>>()?;
         let terms: Vec<_> = request
             .terms()?
@@ -212,26 +226,24 @@ impl<T: Serialize> CollectionDataTable<T> {
         if !searchable.is_empty()
             && (!terms.is_empty() || searchable.iter().any(|(_, s)| s.is_some()))
         {
-            rows.retain(|row| {
+            let mut remaining = REGEX_MATCH_LIMIT;
+            let mut matched = Vec::new();
+            for row in rows {
                 let values: Vec<_> = searchable
                     .iter()
-                    .map(|(c, _)| (c.search_text)(row))
+                    .map(|(c, _)| Some(SearchValue::Formatted((c.search_text)(&row))))
                     .collect();
-                searchable
-                    .iter()
-                    .zip(&values)
-                    .all(|((_, s), v)| s.as_ref().is_none_or(|s| s.matches(v)))
-                    && terms.iter().all(|term| {
-                        values.iter().any(|value| {
-                            request
-                                .options
-                                .config
-                                .search
-                                .normalize(value)
-                                .contains(term)
-                        })
-                    })
-            });
+                if matches_row(
+                    &searchable,
+                    &values,
+                    &terms,
+                    &request.options.config.search,
+                    &mut remaining,
+                )? {
+                    matched.push(row);
+                }
+            }
+            rows = matched;
         }
         if !order.is_empty() {
             rows.sort_by(|left, right| {
@@ -277,6 +289,10 @@ fn filter_client_columns<T: Serialize>(
         )
     };
     for column in columns.values_mut() {
+        // Browser aliases may not redirect an approved regex to a different path.
+        if request.columns.is_empty() && column.name != column.data {
+            column.regex = false;
+        }
         if ![column.name, column.data]
             .into_iter()
             .all(|s| request.options.config.columns.allows(s))
@@ -297,9 +313,7 @@ fn filter_client_columns<T: Serialize>(
         .order
         .iter()
         .filter_map(|&(index, ascending)| {
-            let column = columns
-                .get(&index)
-                .filter(|c| c.orderable && request.options.config.columns.allows(c.name))?;
+            let column = columns.get(&index).filter(|c| c.orderable)?;
             Some((paths(column), ascending))
         })
         .collect::<Vec<_>>();
@@ -310,13 +324,8 @@ fn filter_client_columns<T: Serialize>(
         .collect();
     let searchable = columns
         .values()
-        .filter(|column| column.searchable && request.options.config.columns.allows(column.name))
-        .map(|column| {
-            Ok((
-                paths(column),
-                ColumnSearch::new(column, &request.options.config)?,
-            ))
-        })
+        .filter(|column| column.searchable)
+        .map(|column| Ok((paths(column), ColumnSearch::new(column, &request.options)?)))
         .collect::<laravel::Result<Vec<_>>>()?;
     if order.is_empty()
         && (searchable.is_empty()
@@ -326,6 +335,7 @@ fn filter_client_columns<T: Serialize>(
     }
 
     let mut matched = Vec::new();
+    let mut remaining = REGEX_MATCH_LIMIT;
     for row in rows {
         let mut data = laravel::view::ViewData::new();
         data.insert("row", &row);
@@ -354,32 +364,24 @@ fn filter_client_columns<T: Serialize>(
         let values: Vec<_> = searchable
             .iter()
             .map(|(path, _)| {
-                field(path)
-                    .map(|value| {
-                        value
-                            .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| value.to_string())
-                    })
-                    .unwrap_or_default()
+                let value = field(path)?;
+                if value.is_array() || value.is_object() {
+                    return None;
+                }
+                Some(match (value.as_str(), value.as_bool()) {
+                    (Some(text), _) => SearchValue::Text(text),
+                    (_, Some(flag)) => SearchValue::Boolean(flag),
+                    _ => SearchValue::Formatted(value.to_string()),
+                })
             })
             .collect();
-        if searchable
-            .iter()
-            .zip(&values)
-            .any(|((_, search), value)| search.as_ref().is_some_and(|s| !s.matches(value)))
-            || !searchable.is_empty()
-                && !terms.iter().all(|term| {
-                    values.iter().any(|value| {
-                        request
-                            .options
-                            .config
-                            .search
-                            .normalize(value)
-                            .contains(term)
-                    })
-                })
-        {
+        if !matches_row(
+            &searchable,
+            &values,
+            &terms,
+            &request.options.config.search,
+            &mut remaining,
+        )? {
             continue;
         }
         let keys: Vec<_> = order
@@ -461,24 +463,89 @@ fn natural_cmp(mut left: &str, mut right: &str) -> Ordering {
     left.len().cmp(&right.len())
 }
 
+enum SearchValue<'a> {
+    Text(&'a str),
+    Formatted(String),
+    Boolean(bool),
+}
+
+impl SearchValue<'_> {
+    fn column_text(&self) -> &str {
+        match self {
+            Self::Text(text) => text,
+            Self::Formatted(text) => text,
+            Self::Boolean(true) => "1",
+            Self::Boolean(false) => "",
+        }
+    }
+
+    fn global_text(&self) -> &str {
+        // PHP uses "0" for false only during global search.
+        match self {
+            Self::Boolean(false) => "0",
+            _ => self.column_text(),
+        }
+    }
+}
+
+// Typed and serialized rows share the same per-draw regex budget. Apply the
+// global filter first so rows it removes never consume a regex match.
+fn matches_row<T>(
+    fields: &[(T, Option<ColumnSearch>)],
+    values: &[Option<SearchValue<'_>>],
+    terms: &[String],
+    config: &crate::SearchConfig,
+    remaining: &mut usize,
+) -> laravel::Result<bool> {
+    if !fields.is_empty()
+        && !terms.iter().all(|term| {
+            values
+                .iter()
+                .flatten()
+                .any(|value| config.normalize(value.global_text()).contains(term))
+        })
+    {
+        return Ok(false);
+    }
+    for ((_, search), value) in fields.iter().zip(values) {
+        if let Some(search) = search {
+            let Some(value) = value else { return Ok(false) };
+            if !search.matches(value.column_text(), remaining)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 enum ColumnSearch {
     Text(String, bool),
-    Regex(Option<Regex>),
+    Regex(Regex),
 }
 
 impl ColumnSearch {
     fn new(
         column: &crate::ClientColumn<'_>,
-        config: &crate::DataTablesConfig,
+        options: &crate::Options,
     ) -> laravel::Result<Option<Self>> {
         if column.keyword.is_empty() {
             return Ok(None);
         }
-        if column.regex {
+        let config = &options.config;
+        if column.regex && options.regex_columns.contains(column.data) {
+            if column.keyword.len() > REGEX_PATTERN_BYTES {
+                return Err(laravel::abort_with(
+                    400,
+                    "Regular expression exceeds the maximum pattern length.",
+                ));
+            }
             let regex = RegexBuilder::new(column.keyword)
                 .case_insensitive(config.search.case_insensitive)
+                .nest_limit(100)
+                .size_limit(1024 * 1024)
+                .dfa_size_limit(1024 * 1024)
                 .build()
-                .ok();
+                .map_err(|_| laravel::abort_with(400, "Invalid regular expression."))?;
             Ok(Some(Self::Regex(regex)))
         } else {
             Ok(Some(Self::Text(
@@ -488,14 +555,23 @@ impl ColumnSearch {
         }
     }
 
-    fn matches(&self, value: &str) -> bool {
-        match self {
+    fn matches(&self, value: &str, remaining: &mut usize) -> laravel::Result<bool> {
+        Ok(match self {
             Self::Text(text, true) => value.to_lowercase().contains(text),
             Self::Text(text, false) => value.contains(text),
-            Self::Regex(regex) => regex
-                .as_ref()
-                .is_some_and(|pattern| pattern.is_match(value)),
-        }
+            Self::Regex(regex) => {
+                if value.len() > REGEX_SUBJECT_BYTES {
+                    return Err(laravel::abort_with(
+                        400,
+                        "Regular expression subject exceeds the maximum length.",
+                    ));
+                }
+                *remaining = remaining.checked_sub(1).ok_or_else(|| {
+                    laravel::abort_with(400, "Regular expression request match limit exceeded.")
+                })?;
+                regex.is_match(value)
+            }
+        })
     }
 }
 
@@ -668,6 +744,120 @@ mod tests {
             .to_json()?;
         assert_eq!(page.records_filtered, 2);
         assert_eq!(page.data[0].price, 10);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod regex_tests {
+    use super::*;
+    use laravel::testing::prelude::json;
+
+    #[test]
+    fn matches_only_approved_scalar_fields() -> laravel::Result<()> {
+        let rows = vec![
+            json!({"name":"Ada"}),
+            json!({"name":""}),
+            json!({}),
+            json!({"name":null}),
+            json!({"name":{}}),
+            json!({"name":[]}),
+        ];
+        for insensitive in [true, false] {
+            let page = DataTables::from_input(
+                json!({"columns":[{"data":"name","search":{"value":"^Ada$|^$","regex":true}}]}),
+            )?
+            .configure(|c| c.search.case_insensitive = insensitive)
+            .collection(rows.clone())
+            .allow_regex(["name"])
+            .to_json()?
+            .0;
+            assert_eq!(page.data, rows[..2]);
+        }
+        for name in ["other", "name"] {
+            let page = DataTables::from_input(json!({"columns":[{"data":"other","name":name,"search":{"value":"^Ada$","regex":true}}]}))?
+                .allow_regex(["name"])
+                .collection(vec![json!({"other":"Ada"}),json!({"other":"^Ada$"})]).to_json()?.0;
+            assert_eq!(page.data, [json!({"other":"^Ada$"})]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn boolean_column_search_uses_php_scalar_text() -> laravel::Result<()> {
+        let rows = vec![
+            json!({"flag": false}),
+            json!({"flag": true}),
+            json!({"flag": null}),
+        ];
+        for (pattern, expected) in [("^$", false), ("^1$", true)] {
+            let page = DataTables::from_input(json!({
+                "columns":[{"data":"flag","search":{"value":pattern,"regex":true}}]
+            }))?
+            .allow_regex(["flag"])
+            .collection(rows.clone())
+            .to_json()?
+            .0;
+            assert_eq!(page.data, [json!({"flag":expected})]);
+        }
+        let page = DataTables::from_input(json!({
+            "columns":[{"data":"flag"}],"search":{"value":"0"}
+        }))?
+        .collection(rows)
+        .to_json()?
+        .0;
+        assert_eq!(page.data, [json!({"flag":false})]);
+        Ok(())
+    }
+
+    #[test]
+    fn regex_limits_are_in_bytes_and_shared_between_columns() -> laravel::Result<()> {
+        let request = |pattern: &str| {
+            DataTables::from_input(json!({"columns":[
+                {"data":"name","search":{"value":pattern,"regex":true}},
+                {"data":"color","search":{"value":"blue","regex":true}}
+            ]}))
+            .map(|r| r.allow_regex(["name"]).allow_regex(["color"]))
+        };
+        let draw = |pattern: &str, value: &str, count| {
+            request(pattern)?
+                .collection(vec![json!({"name":value,"color":"Blue"}); count])
+                .to_json()
+        };
+        let pattern = "é".repeat(128);
+        let subject = "é".repeat(2048);
+        assert_eq!(draw(&pattern, &subject, 500)?.0.records_filtered, 500);
+        for result in [
+            draw("[", "Ada", 1),
+            draw(&format!("{pattern}."), "Ada", 1),
+            draw(".", &format!("{subject}!"), 1),
+            draw(".", "Ada", 501),
+            request(".")?
+                .allow_regex([""])
+                .collection(vec![json!({"name":"Ada"})])
+                .to_json(),
+        ] {
+            assert_eq!(result.err().unwrap().status(), 400);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn typed_regex_uses_the_server_definition_and_the_same_budget() -> laravel::Result<()> {
+        let draw = |count| {
+            DataTables::from_input(
+                json!({"columns":[{"data":"other","search":{"value":"^ada$","regex":true}}]}),
+            )?
+            .allow_regex(["name"])
+            .collection(vec!["Ada"; count])
+            .columns([CollectionColumn::from_column(
+                Column::new("name"),
+                |s: &&str| *s,
+            )])
+            .to_json()
+        };
+        assert_eq!(draw(1000)?.0.records_filtered, 1000);
+        assert_eq!(draw(1001).err().unwrap().status(), 400);
         Ok(())
     }
 }

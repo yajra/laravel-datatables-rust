@@ -891,6 +891,7 @@ async fn collection_formats_before_regex_search_and_natural_order(
     let input = json!({"start":0,"length":-1,"columns":[{"data":"label","search":{"regex":true,"value":"^item[0-9]+$"}},{"data":"id"}],"order":[{"column":0,"dir":"asc"},{"column":1,"dir":"desc"}]});
     let output = DataTables::from_input(input)?
         .configure(|c| c.max_length = Some(2))
+        .allow_regex(["label"])
         .of(
             vec![("item20", 1), ("Item2", 3), ("Item2", 4), ("other", 5)]
                 .into_iter()
@@ -1107,6 +1108,335 @@ async fn sql_draws_preserve_full_counts_at_the_default_limit(
                 .assert_json_path("recordsTotal", 101)
                 .assert_json_path("recordsFiltered", 101)
                 .assert_json_count_at("data", 100);
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test(app = products_app)]
+async fn collection_search_is_literal_and_raw_paths_are_exact(
+    _app: Application,
+) -> laravel::Result<()> {
+    let input = json!({"columns":[{"data":"name","search":{"regex":true,"value":"Record-[12]"}}]});
+    let result = DataTables::from_input(input)?
+        .of(vec![
+            json!({"name":"Record-1"}),
+            json!({"name":"Record-[12]","posts":[{"title":"<b>first</b>","body":"<p>body</p>"},{"title":"<b>second</b>"}]}),
+        ])
+        .raw_columns(["posts", "posts.0.title"])
+        .to_array().await?;
+    assert_eq!(result.get("recordsFiltered"), Some(&json!(1)));
+    let row = &result.get("data").unwrap()[0];
+    assert_eq!(row["name"], "Record-[12]");
+    assert_eq!(row["posts"][0]["title"], "<b>first</b>");
+    assert_eq!(row["posts"][0]["body"], "&lt;p&gt;body&lt;/p&gt;");
+    assert_eq!(row["posts"][1]["title"], "&lt;b&gt;second&lt;/b&gt;");
+    Ok(())
+}
+
+#[laravel::test(app = products_app)]
+async fn qualified_blacklist_covers_bare_search_and_order(
+    _app: Application,
+) -> laravel::Result<()> {
+    create_products().await?;
+    db::query!("INSERT INTO products VALUES (1,'AX',4),(2,'BY',2)")
+        .statement()
+        .await?;
+    let page = DataTables::from_input(json!({
+        "columns":[{"data":"sku","search":{"value":"BY"}}],
+        "search":{"value":"BY"},"order":[{"column":0,"dir":"desc"}]
+    }))?
+    .blacklist(["PrOdUcTs.SkU"])
+    .model(Product::query().order_by(Product::id.asc()))
+    .to_json()
+    .await?
+    .0;
+    assert_eq!(page.records_filtered, 2);
+    assert_eq!(page.data[0].id, 1);
+    Ok(())
+}
+
+#[laravel::test(app = products_app)]
+async fn column_control_passes_a_normalized_keyword_to_filters(
+    _app: Application,
+) -> laravel::Result<()> {
+    create_products().await?;
+    db::query!("INSERT INTO products VALUES (1,'Red Hat',4),(2,'Blue Hat',2)")
+        .statement()
+        .await?;
+    let page = DataTables::from_input(json!({
+        "columns":[{"data":"sku","columnControl":{"search":{"value":["Red","Hat"],"logic":"starts"}}}]
+    }))?.model(Product::query()).filter_column("sku", |term| {
+        assert_eq!(term,"Red Hat%");
+        db::col("sku").like(term)
+    }).to_json().await?.0;
+    assert_eq!(page.records_filtered, 1);
+    assert_eq!(page.data[0].id, 1);
+    Ok(())
+}
+
+#[laravel::test(app = products_app)]
+async fn sql_aliases_follow_their_source(_app: Application) -> laravel::Result<()> {
+    create_products().await?;
+    db::query!("INSERT INTO products VALUES (1,'AX',4),(2,'BY',2)")
+        .statement()
+        .await?;
+    for (deny, count, id) in [
+        ("products.sku", 2, 1),
+        ("SkU", 2, 1),
+        ("NAME", 2, 1),
+        ("other.sku", 1, 2),
+    ] {
+        let page = DataTables::from_input(json!({
+            "columns":[{"data":"name","search":{"value":"BY"},"columnControl":{"search":{"value":"BY"}}}],
+            "search":{"value":"BY"},"order":[{"column":0,"dir":"desc"}]
+        }))?.blacklist([deny])
+            .query(db::table("products").select(("products.id",db::col("products.sku").alias("name"))).order_by(db::col("products.id").asc()))
+            .to_json::<users_table::User>().await?.0;
+        assert_eq!(
+            (page.records_filtered, page.data[0].id),
+            (count, id),
+            "{deny}"
+        );
+    }
+    Ok(())
+}
+
+#[laravel::test(app = products_app)]
+async fn literal_selected_alias_precedes_array_notation(_app: Application) -> laravel::Result<()> {
+    create_products().await?;
+    db::query!("INSERT INTO products VALUES (1,'AX',4),(2,'BY',2)")
+        .statement()
+        .await?;
+    let query = db::table("products").select((
+        "products.*",
+        db::col("products.stock").alias("label"),
+        db::col("products.sku").alias("label[0]"),
+    ));
+    let page = DataTables::from_input(json!({
+        "columns":[{"data":"label[0]","search":{"value":"BY"}}],
+        "order":[{"column":0,"dir":"desc"}]
+    }))?
+    .push_to_blacklist("stock")
+    .query(query)
+    .to_json::<Product>()
+    .await?
+    .0;
+    assert_eq!((page.records_filtered, page.data[0].id), (1, 2));
+    Ok(())
+}
+
+#[laravel::test(app = products_app)]
+async fn sql_column_control_respects_lists_types_and_column_settings(
+    _app: Application,
+) -> laravel::Result<()> {
+    create_products().await?;
+    db::query!("INSERT INTO products VALUES (1,'Red Hat',4),(2,'Blue Hat',2),(3,'Red Bag',1)")
+        .statement()
+        .await?;
+    for (field, control, ids) in [
+        ("sku", json!({"search":{"value":["Red","Hat"]}}), vec![1]),
+        (
+            "sku",
+            json!({"search":{"value":"Hat","logic":"ends"}}),
+            vec![1, 2],
+        ),
+        (
+            "sku",
+            json!({"search":{"value":"Hat","logic":"notContains"}}),
+            vec![3],
+        ),
+        (
+            "sku",
+            json!({"search":{"value":"ignored"},"list":["Blue Hat","Red Bag"]}),
+            vec![2, 3],
+        ),
+        (
+            "stock",
+            json!({"search":{"logic":"greaterOrEqual","type":"num","value":2}}),
+            vec![1, 2],
+        ),
+        (
+            "stock",
+            json!({"search":{"logic":"notEqual","type":"num"},"list":[1,4]}),
+            vec![2],
+        ),
+        ("stock", json!({"search":{"logic":"empty"}}), vec![]),
+        (
+            "stock",
+            json!({"search":{"logic":"notEmpty"}}),
+            vec![1, 2, 3],
+        ),
+    ] {
+        let page =
+            DataTables::from_input(json!({"columns":[{"data":field,"columnControl":control}]}))?
+                .query(db::table("products").order_by(db::col("id").asc()))
+                .to_json::<Product>()
+                .await?
+                .0;
+        assert_eq!(
+            page.data.iter().map(|p| p.id).collect::<Vec<_>>(),
+            ids,
+            "{control}"
+        );
+    }
+    let page = DataTables::from_input(
+        json!({"columns":[{"data":"sku","columnControl":{"search":{"value":"never"}}}]}),
+    )?
+    .model(Product::query())
+    .columns([Column::computed("sku")])
+    .to_json()
+    .await?
+    .0;
+    assert_eq!(page.records_filtered, 3);
+    let page = DataTables::from_parameters(
+        [
+            ("columns[0][data]".into(), "sku".into()),
+            (
+                "columns[0][columnControl][search][value][1]".into(),
+                "Hat".into(),
+            ),
+            (
+                "columns[0][columnControl][search][value][0]".into(),
+                "Blue".into(),
+            ),
+        ]
+        .into(),
+    )
+    .unwrap()
+    .model(Product::query())
+    .to_json()
+    .await?
+    .0;
+    assert_eq!(page.records_filtered, 1);
+    assert_eq!(page.data[0].id, 2);
+    Ok(())
+}
+
+#[laravel::test(app = products_app)]
+async fn custom_ordering_for_blocked_alias_preserves_default_restrictions(
+    _app: Application,
+) -> laravel::Result<()> {
+    create_products().await?;
+    db::query!("INSERT INTO products VALUES (1,'AX',4),(2,'BY',2)")
+        .statement()
+        .await?;
+    let page = DataTables::from_input(json!({
+        "columns":[{"data":"name","name":"products.sku AS name","search":{"value":"AX"}},{"data":"password"},{"data":"products.remember_token"}],
+        "search":{"value":"AX"},"order":[{"column":0,"dir":"desc"}]
+    }))?.push_to_blacklist("name").push_to_blacklist("sku")
+        .query(db::table("products").select(("products.id",db::col("products.sku").alias("name"))))
+        .order_column("name", |q,dir| q.order_by(db::col("products.id").order(dir)))
+        .to_json::<users_table::User>().await?.0;
+    assert_eq!((page.records_filtered, page.data[0].id), (2, 2));
+    Ok(())
+}
+
+#[laravel::test(app = products_app)]
+async fn column_control_list_precedes_keyword_and_preserves_form_order(
+    _app: Application,
+) -> laravel::Result<()> {
+    create_products().await?;
+    db::query!("INSERT INTO products VALUES (1,'AX',4),(2,'BY',2)")
+        .statement()
+        .await?;
+    let request = DataTables::from_input(json!({
+        "columns":[{"data":"label","columnControl":{"search":{"value":["ignored"]},"list":["BY","AX"]}}]
+    }))?;
+    let page = request
+        .model(Product::query())
+        .filter_column("label", |term| {
+            assert_eq!(term, "BY, AX");
+            db::col("sku").eq("BY")
+        })
+        .to_json()
+        .await?
+        .0;
+    assert_eq!((page.records_filtered, page.data[0].id), (1, 2));
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+fn joined_sqlite_app() -> Application {
+    Application::configure()
+        .with_env("DB_CONNECTION", "testing")
+        .with_env("DATABASE_URL", "sqlite::memory:")
+        .with_env("DB_MAX_CONNECTIONS", "1")
+        .create()
+}
+
+#[cfg(feature = "sqlite")]
+#[laravel::test(app = joined_sqlite_app)]
+async fn joined_wildcards_qualify_shared_columns_only(_app: Application) -> laravel::Result<()> {
+    db::query!("CREATE TABLE products (id INTEGER, sku TEXT, stock INTEGER)")
+        .statement()
+        .await?;
+    db::query!("CREATE TABLE prices (id INTEGER, product_id INTEGER, currency TEXT)")
+        .statement()
+        .await?;
+    db::query!("INSERT INTO products VALUES (1,'AX',4),(2,'BY',2)")
+        .statement()
+        .await?;
+    db::query!("INSERT INTO prices VALUES (8,1,'PHP'), (9,2,'EUR')")
+        .statement()
+        .await?;
+    for both in [false, true] {
+        let mut query = db::table("products").join(
+            "prices",
+            db::col("products.id").eq(db::col("prices.product_id")),
+        );
+        if both {
+            query = query.select(["products.*", "prices.*"]);
+        }
+        let page = DataTables::from_input(json!({
+            "columns":[{"data":"id","search":{"value":"2"}},{"data":"currency","search":{"value":"EUR"}}],
+            "order":[{"column":0,"dir":"asc"}]
+        }))?.query(query).to_json::<Product>().await?.0;
+        assert_eq!(
+            (page.records_filtered, page.data[0].sku.as_str()),
+            (1, "BY")
+        );
+    }
+    Ok(())
+}
+
+#[laravel::test(app = products_app)]
+async fn qualified_sql_names_accept_leaf_whitelists(_app: Application) -> laravel::Result<()> {
+    create_products().await?;
+    db::query!("INSERT INTO products VALUES (1,'AX-1',4),(2,'AX-2',2),(3,'BY',8)")
+        .statement()
+        .await?;
+
+    for (name, allowed, blocked, expected) in [
+        ("products.sku", "sku", None, (2, 2)),
+        ("products.sku", "products.sku", None, (2, 2)),
+        ("products.sku", "other.sku", None, (3, 1)),
+        ("products.sku", "sku", Some("products.sku"), (3, 1)),
+        ("products.stock", "sku", None, (3, 1)),
+    ] {
+        let request = || {
+            DataTables::from_input(json!({
+                "columns": [{"data": "sku", "name": name, "search": {"value": "AX"}}],
+                "order": [{"column": 0, "dir": "desc"}]
+            }))
+            .map(|table| table.whitelist([allowed]).blacklist(blocked))
+        };
+        let query = request()?
+            .query(db::table("products").order_by(db::col("id").asc()))
+            .to_json::<Product>()
+            .await?
+            .0;
+        let model = request()?
+            .model(Product::query().order_by(Product::id.asc()))
+            .to_json()
+            .await?
+            .0;
+        for page in [query, model] {
+            assert_eq!(
+                (page.records_filtered, page.data[0].id),
+                expected,
+                "{name} with {allowed} and {blocked:?}"
+            );
         }
     }
     Ok(())

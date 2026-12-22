@@ -177,6 +177,22 @@ impl DataTables {
         self.options.config.columns.blacklist = names.into_iter().map(Into::into).collect();
         self
     }
+    /// Add a restriction while retaining the configured blacklist.
+    pub fn push_to_blacklist(mut self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        let blacklist = &mut self.options.config.columns.blacklist;
+        if !blacklist.contains(&name) {
+            blacklist.push(name);
+        }
+        self
+    }
+    /// Allow bounded client regex searches on specific collection fields.
+    pub fn allow_regex(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.options
+            .regex_columns
+            .extend(names.into_iter().map(Into::into));
+        self
+    }
     pub fn whitelist(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.options.config.columns.whitelist =
             ColumnList::Only(names.into_iter().map(Into::into).collect());
@@ -365,6 +381,7 @@ struct Options {
     filtered: Option<usize>,
     collection_offset: i64,
     computed: Vec<String>,
+    regex_columns: std::collections::HashSet<String>,
     observed_total: Option<std::sync::Arc<std::sync::OnceLock<usize>>>,
 }
 impl Default for Options {
@@ -379,6 +396,7 @@ impl Default for Options {
             filtered: None,
             collection_offset: 0,
             computed: Vec::new(),
+            regex_columns: Default::default(),
             observed_total: None,
         }
     }

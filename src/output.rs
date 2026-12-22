@@ -1,5 +1,5 @@
 //! Format a typed page after the source has searched, sorted, and paged its rows.
-use std::future::Future;
+use std::{collections::HashSet, future::Future};
 
 use laravel::{
     axum::response::{IntoResponse, Response},
@@ -39,7 +39,7 @@ pub struct FormattedTable<T> {
     fields: Vec<Field<T>>,
     index_column: String,
     index: bool,
-    raw: Vec<String>,
+    raw: HashSet<String>,
     escape: crate::ColumnList,
     remove: Vec<String>,
     only: Option<Vec<String>>,
@@ -67,7 +67,7 @@ impl<T> FormattedTable<T> {
             fields: Vec::new(),
             index_column: config.index_column.clone(),
             index: false,
-            raw: config.columns.raw.clone(),
+            raw: config.columns.raw.iter().cloned().collect(),
             escape: config.columns.escape.clone(),
             remove: config.columns.excess.clone(),
             only: None,
@@ -367,12 +367,10 @@ impl<T: Serialize> FormattedTable<T> {
                     matches!(self.escape, crate::ColumnList::All),
                 )];
                 while let Some((path, value, inherited)) = stack.pop() {
-                    if !path.is_empty() && self.raw.contains(&path) {
-                        continue;
-                    }
                     let escape = inherited || self.escape.contains(&path);
                     if let Some(text) = value.as_str() {
-                        if escape {
+                        // Only an exact string path may opt out, never a whole relation.
+                        if escape && !self.raw.contains(&path) {
                             *value = escape_html(text).into();
                         }
                     } else if value.is_object() {

@@ -90,11 +90,57 @@ impl DataTablesConfig {
 }
 
 impl ColumnsConfig {
-    pub(crate) fn allows(&self, name: &str) -> bool {
-        let leaf = name.rsplit('.').next().unwrap_or(name);
-        !self.blacklist.iter().any(|s| s == name || s == leaf)
-            && (self.whitelist.contains(name) || self.whitelist.contains(leaf))
+    pub(crate) fn denied(&self, name: &str) -> bool {
+        self.denied_source(&policy_name(name))
     }
+
+    pub(crate) fn denied_source(&self, name: &str) -> bool {
+        let matches = |denied: &str| {
+            name == denied
+                || name
+                    .strip_suffix(denied)
+                    .is_some_and(|prefix| prefix.ends_with('.'))
+                || denied
+                    .strip_suffix(name)
+                    .is_some_and(|prefix| prefix.ends_with('.'))
+        };
+        self.blacklist
+            .iter()
+            .any(|s| matches(&s.to_lowercase()) || matches(&policy_name(s)))
+    }
+
+    pub(crate) fn whitelisted(&self, name: &str) -> bool {
+        self.whitelist.contains(name)
+            || name
+                .rsplit_once('.')
+                .is_some_and(|(_, leaf)| self.whitelist.contains(leaf))
+    }
+
+    pub(crate) fn allows(&self, name: &str) -> bool {
+        !self.denied(name) && self.whitelisted(name)
+    }
+}
+
+// Normalize DataTables array notation and JSON paths only for policy matching.
+pub(crate) fn policy_name(name: &str) -> String {
+    let mut result = String::with_capacity(name.len());
+    let mut rest = name;
+    while let Some((prefix, bracket)) = rest.split_once('[')
+        && let Some((_, suffix)) = bracket.split_once(']')
+    {
+        result.push_str(prefix);
+        rest = suffix;
+    }
+    result.push_str(rest);
+    let lower = result.to_lowercase();
+    let source = lower
+        .split_once(" as ")
+        .map_or(lower.as_str(), |(source, _)| source);
+    source
+        .split_once("->")
+        .map_or(source, |(root, _)| root)
+        .trim()
+        .to_owned()
 }
 
 impl SearchConfig {
@@ -123,5 +169,31 @@ impl SearchConfig {
         } else {
             term
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blacklist_compares_qualified_paths_in_both_directions() {
+        let policy = ColumnsConfig {
+            blacklist: vec!["users.password".into(), "remember_token".into()],
+            ..Default::default()
+        };
+        for name in [
+            "password",
+            "USERS.PASSWORD",
+            "main.users.password",
+            "users[, ].password",
+            "users.password->hash",
+            "users.password AS hash",
+            "u.remember_token",
+        ] {
+            assert!(policy.denied(name), "{name}");
+        }
+        assert!(!policy.denied("posts.password"));
+        assert!(!policy.denied("notpassword"));
     }
 }

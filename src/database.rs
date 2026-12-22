@@ -12,6 +12,9 @@ use serde::Serialize;
 use crate::buttons::CsvExport;
 use crate::{Column, DataTables, Page};
 
+mod control;
+mod projection;
+
 pub struct QueryEngine;
 pub struct ModelEngine;
 pub type QueryDataTable<M> = DatabaseTable<M, QueryEngine>;
@@ -115,7 +118,7 @@ impl<M> QueryDataTable<M> {
         if self.request.wants_csv() {
             let service = CsvExport::new(&self.request.columns)?;
             let (query, _) =
-                filter_and_order(&self.request, self.query, self.callbacks, |_| true, "id")?;
+                filter_and_order(&self.request, self.query, self.callbacks, |_| true, "id").await?;
             return service.csv(query.into_query().select_as::<T>().await?);
         }
         Ok(self.to_json::<T>().await?.into_response())
@@ -145,13 +148,11 @@ impl<M: Model + Serialize> ModelDataTable<M> {
         // Only the effective column name can select a callback. A data alias
         // must not reassign a callback for a different name.
         let mut renames = Vec::new();
-        let blacklist = &self.request.options.config.columns.blacklist;
         for (index, field) in self.request.client_columns() {
             let name = field.name;
             if let Some((qualifier, column)) = name.split_once('.')
                 && qualifier != table
                 && qualifier.eq_ignore_ascii_case(table)
-                && !blacklist.iter().any(|s| s == name)
                 && laravel::db::default_connection()
                     .is_ok_and(|c| c.driver() == laravel::db::Driver::Sqlite)
             {
@@ -201,7 +202,8 @@ impl<M: Model + Serialize> ModelDataTable<M> {
                 table.callbacks,
                 model_column::<M>,
                 M::META.key.name(),
-            )?;
+            )
+            .await?;
             return service.csv(query.get().await?);
         }
         Ok(self.to_json().await?.into_response())
@@ -241,7 +243,7 @@ async fn paginate<M>(
     };
     request.record_total(total.try_into()?);
     let (mut filtered_query, has_filter) =
-        filter_and_order(request, query.clone(), callbacks, known, primary_key)?;
+        filter_and_order(request, query.clone(), callbacks, known, primary_key).await?;
     let filtered = match request.options.filtered {
         Some(count) => count as u64,
         None if has_filter || request.options.skip_total => filtered_query.count().await?,
@@ -259,7 +261,7 @@ async fn paginate<M>(
     Ok((filtered_query, total.try_into()?, filtered.try_into()?))
 }
 
-fn filter_and_order<M>(
+async fn filter_and_order<M>(
     request: &DataTables,
     mut query: Builder<M>,
     callbacks: Callbacks<M>,
@@ -275,24 +277,69 @@ fn filter_and_order<M>(
             .map(|(i, column)| {
                 let mut field = request.client_column(i);
                 field.name = column.name;
+                field.data = column.data;
                 field.searchable &= column.searchable;
                 field.orderable &= column.orderable;
                 (i, field)
             })
             .collect();
     }
+    let policy = &request.options.config.columns;
+    let selected = if fields.is_empty() {
+        projection::Projection::default()
+    } else {
+        let connection = laravel::db::default_connection().ok();
+        let mut projection = projection::Projection::parse(
+            query.to_sql()?.text(),
+            connection
+                .as_ref()
+                .map_or(laravel::db::Driver::Sqlite, |c| c.driver()),
+        );
+        if let Some(connection) = connection {
+            let names = fields
+                .values()
+                .filter(|f| f.searchable || f.orderable)
+                .map(|f| f.name);
+            projection.qualify_root(&connection, names).await?;
+        }
+        projection
+    };
+    let mut sources = std::collections::HashMap::new();
     for field in fields.values_mut() {
         if field.name.parse::<usize>().is_ok() {
             field.name = primary_key;
         }
-        if field.searchable || field.orderable {
-            sql_identifier(field.name)?;
+        field.name = selected.key(field.name);
+        let distinct_alias = field.data != field.name
+            && !field
+                .name
+                .strip_suffix(field.data)
+                .is_some_and(|s| s.ends_with('.'));
+        if !(policy.whitelisted(field.name)
+            || !columns.is_empty() && policy.whitelist.contains(field.data))
+        {
+            field.orderable = false;
+            field.searchable = false;
+            continue;
         }
-        let allowed = request.options.config.columns.allows(field.name);
-        let real = (!columns.is_empty() || known(field.name))
+        let source = selected.resolve(field.name, policy);
+        let automatic = source.is_some()
+            && !policy.denied(field.name)
+            && !(distinct_alias && policy.denied(field.data));
+        // A literal alias can contain brackets. Validate the identifier
+        // passed to the builder after resolving the selected source.
+        if (field.searchable || field.orderable)
+            && automatic
+            && source.as_deref().is_some_and(|s| !valid_identifier(s))
+        {
+            return Err(crate::DataTablesError::InvalidColumnName(field.name.into()).into_error());
+        }
+        let real = automatic
+            && (!columns.is_empty() || known(field.name))
             && !request.options.computed.iter().any(|s| s == field.name);
-        field.searchable &= allowed && (real || callbacks.filters.contains_key(field.name));
-        field.orderable &= allowed && (real || callbacks.orders.contains_key(field.name));
+        field.searchable &= real || callbacks.filters.contains_key(field.name);
+        field.orderable &= real || callbacks.orders.contains_key(field.name);
+        sources.insert(field.name, source.unwrap_or_else(|| field.name.to_owned()));
     }
 
     let searchable: Vec<_> = fields.values().filter(|field| field.searchable).collect();
@@ -303,9 +350,9 @@ fn filter_and_order<M>(
         }
         let pattern = request.options.config.search.pattern(term);
         if request.options.config.search.case_insensitive {
-            col(field).like(pattern)
+            col(&sources[field]).like(pattern)
         } else {
-            col(field).like_case_sensitive(pattern)
+            col(&sources[field]).like_case_sensitive(pattern)
         }
     };
     for term in request.terms()? {
@@ -324,6 +371,20 @@ fn filter_and_order<M>(
                 return Err(crate::DataTablesError::RegexNotSupported.into_error());
             }
             query = query.filter(condition_for(field.name, field.keyword));
+            filtered_query = true;
+        }
+    }
+
+    for (index, control) in control::from_request(request) {
+        let Some(field) = fields.get(&index).filter(|field| field.searchable) else {
+            continue;
+        };
+        if let Some(condition) = control.condition(
+            &sources[field.name],
+            callbacks.filters.get(field.name),
+            request.options.config.search.case_insensitive,
+        ) {
+            query = query.filter(condition);
             filtered_query = true;
         }
     }
@@ -353,7 +414,7 @@ fn filter_and_order<M>(
                 );
                 continue;
             }
-            let column = col(field.name);
+            let column = col(&sources[field.name]);
             query = query.order_by(if ascending {
                 column.asc()
             } else {
@@ -373,16 +434,12 @@ fn model_column<M: Model>(name: &str) -> bool {
     M::META.columns.iter().any(|column| column.name == field)
 }
 
-fn sql_identifier(name: &str) -> laravel::Result<&str> {
-    if name.split('.').all(|part| {
+fn valid_identifier(name: &str) -> bool {
+    name.split('.').all(|part| {
         let mut chars = part.chars();
         chars
             .next()
             .is_some_and(|character| character.is_alphabetic() || character == '_')
             && chars.all(|character| character.is_alphanumeric() || character == '_')
-    }) {
-        Ok(name)
-    } else {
-        Err(crate::DataTablesError::InvalidColumnName(name.to_owned()).into_error())
-    }
+    })
 }
