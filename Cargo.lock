@@ -1683,7 +1683,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-datatables-rust"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "laravel-rust",
  "serde",
